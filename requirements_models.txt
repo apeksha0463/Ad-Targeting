@@ -1,0 +1,4 @@
+# Extra dependencies required by models/ (in addition to root requirements.txt)
+torch
+cornac
+pytest
