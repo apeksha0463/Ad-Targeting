@@ -25,6 +25,7 @@ METRIC_ORDER: tuple[str, ...] = (
     "Recall@5",
     "NDCG@10",
     "Recall@10",
+    "HitRate@10",
     "MRR",
 )
 
@@ -98,6 +99,7 @@ def _format_coldstart_markdown(subset_rows: list[dict[str, Any]]) -> str:
         gauc_mean = float(sub["GAUC"].mean()) if "GAUC" in sub else np.nan
         ndcg10 = float(sub["NDCG@10"].mean()) if "NDCG@10" in sub else np.nan
         rec10 = float(sub["Recall@10"].mean()) if "Recall@10" in sub else np.nan
+        hr10 = float(sub["HitRate@10"].mean()) if "HitRate@10" in sub else np.nan
         records.append(
             {
                 "subset": subset,
@@ -107,9 +109,115 @@ def _format_coldstart_markdown(subset_rows: list[dict[str, Any]]) -> str:
                 "GAUC": f"{gauc_mean:.4f}" if np.isfinite(gauc_mean) else "nan",
                 "NDCG@10": f"{ndcg10:.4f}" if np.isfinite(ndcg10) else "nan",
                 "Recall@10": f"{rec10:.4f}" if np.isfinite(rec10) else "nan",
+                "HitRate@10": f"{hr10:.4f}" if np.isfinite(hr10) else "nan",
             }
         )
     return to_markdown(pd.DataFrame(records))
+
+
+def _write_reports(
+    per_seed_rows: list[dict[str, Any]],
+    coldstart_subset_rows: list[dict[str, Any]],
+    seeds: Sequence[int],
+    reports_dir: str | Path,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Summarize metrics and write reports/model_results.{csv,md}."""
+    csv_table, md_table = _summarize_runs(per_seed_rows)
+
+    out_dir = Path(reports_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "model_results.csv"
+    md_path = out_dir / "model_results.md"
+
+    csv_table.to_csv(csv_path, index=False)
+
+    md_sections = [
+        "# Ranking Model Results",
+        "",
+        f"Seeds: {', '.join(map(str, seeds))} | Reference baseline: AUC={BASELINE_AUC:.4f}, GAUC={BASELINE_GAUC:.4f}",
+        "",
+        "Note: `AUC`, `LogLoss`, `GAUC`, `NDCG@5`, `Recall@5`, `NDCG@10`, `Recall@10`, and `MRR` are computed via `evaluation/metrics.py`; `HitRate@10` is computed in `models/common.py` (`hit_rate_at_k`).",
+        "",
+        to_markdown(md_table),
+    ]
+    cs_md = _format_coldstart_markdown(coldstart_subset_rows)
+    if cs_md:
+        md_sections.extend(
+            [
+                "",
+                "## Cold-Start Test Subset Breakdown (`coldstart` model)",
+                "",
+                cs_md,
+            ]
+        )
+
+    md_text = "\n".join(md_sections) + "\n"
+    md_path.write_text(md_text, encoding="utf-8")
+    LOGGER.info("Saved %s and %s", csv_path, md_path)
+    print(md_text)
+    return csv_table, md_table
+
+
+def summarize_from_predictions(
+    seeds: Sequence[int] = (42, 43, 44),
+    data_dir: str | Path = common.DEFAULT_DATA_DIR,
+    pred_dir: str | Path = common.DEFAULT_PRED_DIR,
+    ckpt_dir: str | Path = common.DEFAULT_CKPT_DIR,
+    reports_dir: str | Path = common.DEFAULT_REPORTS_DIR,
+    variants: Sequence[str] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Evaluate existing predictions/<variant>__seed<N>.csv files without retraining."""
+    common.setup_logging()
+    selected = [v for v in VARIANT_ORDER if variants is None or v in variants]
+    test_df = common.load_split("test", data_dir=data_dir, columns=["row_id", "userid", "adgroup_id", "clk"])
+
+    per_seed_rows: list[dict[str, Any]] = []
+    coldstart_subset_rows: list[dict[str, Any]] = []
+
+    for seed in seeds:
+        for variant in selected:
+            pred_path = Path(pred_dir) / f"{variant}__seed{seed}.csv"
+            if not pred_path.exists():
+                raise FileNotFoundError(f"Missing prediction file: {pred_path}")
+            pred = pd.read_csv(pred_path)
+            if pred["row_id"].duplicated().any() or set(pred["row_id"]) != set(test_df["row_id"]):
+                raise ValueError(f"{pred_path.name}: row_id must cover each test row exactly once")
+            merged = test_df.merge(pred[["row_id", "score"]], on="row_id", how="inner")
+            scores = merged["score"].to_numpy(dtype=np.float64)
+            metrics = common.evaluate_predictions(merged, scores, seed=seed)
+            per_seed_rows.append({"variant": variant, "seed": seed, **metrics})
+
+            if variant == "coldstart":
+                ckpt_path = Path(ckpt_dir) / f"coldstart_seed{seed}.pkl"
+                if ckpt_path.exists():
+                    cs = common.load_checkpoint(ckpt_path.name, ckpt_dir=ckpt_dir)
+                    subsets = coldstart.evaluate_coldstart_subsets(cs, merged, scores, seed=seed)
+                else:
+                    train_ids = common.load_split("train", data_dir=data_dir, columns=["userid", "adgroup_id"])
+                    cs_stub = coldstart.ColdStartModel(
+                        global_ctr=0.0,
+                        seen_users=set(int(u) for u in train_ids["userid"].unique()),
+                        seen_ads=set(int(a) for a in train_ids["adgroup_id"].unique()),
+                        ad_ctr={},
+                        user_ctr={},
+                        age_gender_ctr={},
+                        cms_seg_ctr={},
+                        age_gender_ad_ctr={},
+                        age_gender_cate_ctr={},
+                        price_tier_ctr={},
+                        price_edges=np.array([]),
+                        known_ad_ctrs=np.array([]),
+                        known_ad_tiers=np.array([]),
+                        known_content_mat=None,  # type: ignore[arg-type]
+                        cate_vocab={},
+                        brand_vocab={},
+                        camp_vocab={},
+                    )
+                    subsets = coldstart.evaluate_coldstart_subsets(cs_stub, merged, scores, seed=seed)
+                for s_name, s_metrics in subsets.items():
+                    coldstart_subset_rows.append({"seed": seed, "subset": s_name, **s_metrics})
+
+    return _write_reports(per_seed_rows, coldstart_subset_rows, seeds=seeds, reports_dir=reports_dir)
 
 
 def run_all(
@@ -191,48 +299,23 @@ def run_all(
             for s_name, s_metrics in subsets.items():
                 coldstart_subset_rows.append({"seed": seed, "subset": s_name, **s_metrics})
 
-    csv_table, md_table = _summarize_runs(per_seed_rows)
-
-    out_dir = Path(reports_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "model_results.csv"
-    md_path = out_dir / "model_results.md"
-
-    csv_table.to_csv(csv_path, index=False)
-
-    md_sections = [
-        "# Ranking Model Results",
-        "",
-        f"Seeds: {', '.join(map(str, seeds))} | Reference baseline: AUC={BASELINE_AUC:.4f}, GAUC={BASELINE_GAUC:.4f}",
-        "",
-        "Note: `evaluation/metrics.py` computes `AUC`, `LogLoss`, `GAUC`, `NDCG@5`, `Recall@5`, `NDCG@10`, `Recall@10`, and `MRR` (`HitRate@10` is not defined in Atif's evaluation module).",
-        "",
-        to_markdown(md_table),
-    ]
-    cs_md = _format_coldstart_markdown(coldstart_subset_rows)
-    if cs_md:
-        md_sections.extend(
-            [
-                "",
-                "## Cold-Start Test Subset Breakdown (`coldstart` model)",
-                "",
-                cs_md,
-            ]
-        )
-
-    md_text = "\n".join(md_sections) + "\n"
-    md_path.write_text(md_text, encoding="utf-8")
-    LOGGER.info("Saved %s and %s", csv_path, md_path)
-    print(md_text)
-    return csv_table, md_table
+    return _write_reports(per_seed_rows, coldstart_subset_rows, seeds=seeds, reports_dir=reports_dir)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Train and evaluate all ranking models across seeds.")
     ap.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
     ap.add_argument("--variants", type=str, nargs="*", default=None)
+    ap.add_argument(
+        "--from-predictions",
+        action="store_true",
+        help="Re-evaluate existing predictions/<variant>__seed<N>.csv files without retraining.",
+    )
     args = ap.parse_args()
-    run_all(seeds=args.seeds, variants=args.variants)
+    if args.from_predictions:
+        summarize_from_predictions(seeds=args.seeds, variants=args.variants)
+    else:
+        run_all(seeds=args.seeds, variants=args.variants)
 
 
 if __name__ == "__main__":

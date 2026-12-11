@@ -176,6 +176,10 @@ def test_fm_forward_pass_shape_and_checkpoint(tmp_path: Path) -> None:
     loaded = fm.FMRunner.load("fm_unit.pt", ckpt_dir=tmp_path)
     np.testing.assert_allclose(preds, loaded.predict(valid_df), atol=1e-6)
 
+    runner.save("fm_seed42.pt", ckpt_dir=tmp_path)
+    loaded_by_variant = common.load_checkpoint("fm", ckpt_dir=tmp_path, seed=42)
+    np.testing.assert_allclose(preds, loaded_by_variant.predict(valid_df), atol=1e-6)
+
 
 def test_cf_unseen_fallback_returns_finite_scores() -> None:
     """Cornac CF models must fall back cleanly to default_score on unseen users/ads."""
@@ -195,3 +199,20 @@ def test_cf_unseen_fallback_returns_finite_scores() -> None:
     assert scores.shape == (len(unseen_df),)
     assert np.isfinite(scores).all()
     np.testing.assert_allclose(scores, np.full(len(unseen_df), svd_model.default_score))
+
+
+def test_hit_rate_at_k_handmade_example() -> None:
+    """Verify hit_rate_at_k on a hand-made example (users with >=1 click in top-k)."""
+    df = pd.DataFrame(
+        {
+            # User 1: 2 clicks, highest-scoring click is at rank 1 -> Hit@2 = 1.0 (Recall@2 = 0.5)
+            # User 2: 1 click, placed at rank 3 -> Hit@2 = 0.0
+            # User 3: 0 clicks -> excluded from denominator (same as Recall@k)
+            "userid": [1, 1, 1, 2, 2, 2, 3, 3],
+            "clk": [1, 0, 1, 0, 0, 1, 0, 0],
+            "score": [0.9, 0.5, 0.1, 0.8, 0.7, 0.2, 0.9, 0.1],
+        }
+    )
+    assert common.hit_rate_at_k(df, k=2, seed=0) == pytest.approx(0.5)
+    assert common.hit_rate_at_k(df, scores=df["score"].to_numpy(), k=1, seed=0) == pytest.approx(0.5)
+    assert common.hit_rate_at_k(df, k=3, seed=0) == pytest.approx(1.0)

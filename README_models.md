@@ -42,13 +42,51 @@ pytest -v tests/test_models.py
 ```
 
 Outputs generated:
-- Test predictions: `predictions/<variant>__seed<N>.csv` (exact columns `row_id,score`)
-- Model checkpoints: `models/checkpoints/<variant>_seed<N>.{pkl,pt}` (ignored via `models/.gitignore`)
-- Aggregated tables: `reports/model_results.csv` and `reports/model_results.md`
+- Test predictions: `predictions/<variant>__seed<N>.csv` (exact columns `row_id,score`). Ignored by root `.gitignore`; regenerate all 21 CSVs locally via `python -m models.run_all --seeds 42 43 44`.
+- Model checkpoints: `models/checkpoints/<variant>_seed<N>.{pkl,pt}` (see **Checkpoints** below).
+- Aggregated tables: `reports/model_results.csv` and `reports/model_results.md` (regenerate from saved prediction CSVs without retraining via `python -m models.run_all --seeds 42 43 44 --from-predictions`).
 
 ---
 
-## 2. Models & Design Choices
+## 2. Checkpoints
+
+Trained artifacts are saved under `models/checkpoints/`:
+
+- **Committed to git** (via `!` exceptions in `models/.gitignore`):
+  - `models/checkpoints/fm_seed42.pt` (24.39 MB) — representative PyTorch FM checkpoint
+  - `models/checkpoints/mostpop_seed42.pkl`, `mostpop_seed43.pkl`, `mostpop_seed44.pkl` (5.25 MB each)
+  - `models/checkpoints/tfidf_seed42.pkl`, `tfidf_seed43.pkl`, `tfidf_seed44.pkl` (5.55 MB each)
+- **Ignored by `models/.gitignore`** (larger local artifacts):
+  - `fm_seed43.pt`, `fm_seed44.pt` (24.39 MB each)
+  - `coldstart_seed{42,43,44}.pkl` (25.36 MB each)
+  - `svd_seed{42,43,44}.pkl` (33.33 MB each)
+  - `itemknn_seed{42,43,44}.pkl` (~199.8 MB each)
+  - `userknn_seed{42,43,44}.pkl` (~206.5 MB each)
+
+Regenerate all checkpoints and predictions locally:
+
+```bash
+python -m models.run_all --seeds 42 43 44
+```
+
+Load a saved checkpoint in Python:
+
+```python
+from models import common
+from models.fm import FMRunner
+
+# Load FM checkpoint by variant + seed (or directly via FMRunner.load)
+fm_model = common.load_checkpoint("fm", seed=42)
+# Equivalent: fm_model = FMRunner.load("fm_seed42.pt")
+scores = fm_model.predict(test_df)
+
+# Load a pickled baseline / CF / cold-start model
+mostpop_model = common.load_checkpoint("mostpop_seed42.pkl")
+```
+
+---
+
+## 3. Models & Design Choices
 
 All modules strictly exclude `clk` and `engagement_score` from model input features (enforced by `common.assert_no_target_leakage`). Everything is fitted on `train` only, tuned on `valid` only, and evaluated on `test` once.
 
@@ -86,33 +124,33 @@ All modules strictly exclude `clk` and `engagement_score` from model input featu
 
 ---
 
-## 3. Results (Test Split, Seeds `42, 43, 44`)
+## 4. Results (Test Split, Seeds `42, 43, 44`)
 
 Reference baseline from `README.md`: **AUC = 0.5397, GAUC = 0.5202**.
 
-| variant | seeds | AUC | LogLoss | GAUC | NDCG@5 | Recall@5 | NDCG@10 | Recall@10 | MRR | ΔAUC | ΔGAUC |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| mostpop | 3 | 0.5404 ± 0.0000 | 0.2306 ± 0.0000 | 0.5194 ± 0.0000 | 0.4902 ± 0.0011 | 0.6919 ± 0.0004 | 0.5436 ± 0.0010 | 0.8378 ± 0.0009 | 0.4694 ± 0.0017 | +0.0007 | -0.0008 |
-| tfidf | 3 | 0.5412 ± 0.0000 | 0.3650 ± 0.0000 | 0.5123 ± 0.0000 | 0.4742 ± 0.0010 | 0.6802 ± 0.0002 | 0.5314 ± 0.0006 | 0.8371 ± 0.0011 | 0.4504 ± 0.0014 | +0.0015 | -0.0079 |
-| itemknn | 3 | 0.5293 ± 0.0003 | nan | 0.5108 ± 0.0005 | 0.4762 ± 0.0028 | 0.6731 ± 0.0013 | 0.5327 ± 0.0023 | 0.8284 ± 0.0004 | 0.4591 ± 0.0033 | -0.0104 | -0.0094 |
-| userknn | 3 | 0.5340 ± 0.0002 | nan | 0.5114 ± 0.0002 | 0.4765 ± 0.0034 | 0.6771 ± 0.0033 | 0.5319 ± 0.0020 | 0.8298 ± 0.0010 | 0.4589 ± 0.0032 | -0.0057 | -0.0088 |
-| svd | 3 | 0.5757 ± 0.0006 | nan | 0.5193 ± 0.0009 | 0.4869 ± 0.0021 | 0.6876 ± 0.0019 | 0.5427 ± 0.0012 | 0.8406 ± 0.0018 | 0.4676 ± 0.0020 | +0.0360 | -0.0009 |
-| fm | 3 | 0.5671 ± 0.0021 | 0.2022 ± 0.0013 | **0.5374 ± 0.0041** | **0.4937 ± 0.0020** | **0.6931 ± 0.0032** | **0.5487 ± 0.0023** | **0.8439 ± 0.0023** | **0.4739 ± 0.0020** | +0.0274 | **+0.0172** |
-| coldstart | 3 | **0.5826 ± 0.0000** | 0.2048 ± 0.0000 | 0.5218 ± 0.0000 | 0.4899 ± 0.0006 | 0.6895 ± 0.0004 | 0.5449 ± 0.0005 | 0.8400 ± 0.0004 | 0.4708 ± 0.0007 | **+0.0429** | +0.0016 |
+| variant | seeds | AUC | LogLoss | GAUC | NDCG@5 | Recall@5 | NDCG@10 | Recall@10 | HitRate@10 | MRR | ΔAUC | ΔGAUC |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mostpop | 3 | 0.5404 ± 0.0000 | 0.2306 ± 0.0000 | 0.5194 ± 0.0000 | 0.4902 ± 0.0011 | 0.6919 ± 0.0004 | 0.5436 ± 0.0010 | 0.8378 ± 0.0009 | 0.8916 ± 0.0006 | 0.4694 ± 0.0017 | +0.0007 | -0.0008 |
+| tfidf | 3 | 0.5412 ± 0.0000 | 0.3650 ± 0.0000 | 0.5123 ± 0.0000 | 0.4742 ± 0.0010 | 0.6802 ± 0.0002 | 0.5314 ± 0.0006 | 0.8371 ± 0.0011 | 0.8879 ± 0.0012 | 0.4504 ± 0.0014 | +0.0015 | -0.0079 |
+| itemknn | 3 | 0.5293 ± 0.0003 | nan | 0.5107 ± 0.0005 | 0.4762 ± 0.0029 | 0.6731 ± 0.0016 | 0.5327 ± 0.0023 | 0.8284 ± 0.0004 | 0.8803 ± 0.0007 | 0.4592 ± 0.0033 | -0.0104 | -0.0095 |
+| userknn | 3 | 0.5340 ± 0.0002 | nan | 0.5114 ± 0.0002 | 0.4765 ± 0.0034 | 0.6771 ± 0.0033 | 0.5319 ± 0.0020 | 0.8298 ± 0.0010 | 0.8824 ± 0.0010 | 0.4589 ± 0.0032 | -0.0057 | -0.0088 |
+| svd | 3 | 0.5757 ± 0.0006 | nan | 0.5193 ± 0.0009 | 0.4869 ± 0.0021 | 0.6876 ± 0.0019 | 0.5427 ± 0.0012 | 0.8406 ± 0.0018 | 0.8928 ± 0.0022 | 0.4676 ± 0.0020 | +0.0360 | -0.0009 |
+| fm | 3 | 0.5671 ± 0.0021 | 0.2022 ± 0.0013 | **0.5374 ± 0.0041** | **0.4937 ± 0.0020** | **0.6931 ± 0.0032** | **0.5487 ± 0.0023** | **0.8439 ± 0.0023** | **0.8946 ± 0.0025** | **0.4739 ± 0.0020** | +0.0274 | **+0.0172** |
+| coldstart | 3 | **0.5826 ± 0.0000** | 0.2048 ± 0.0000 | 0.5218 ± 0.0000 | 0.4899 ± 0.0006 | 0.6895 ± 0.0004 | 0.5449 ± 0.0005 | 0.8400 ± 0.0004 | 0.8943 ± 0.0004 | 0.4708 ± 0.0007 | **+0.0429** | +0.0016 |
 
 ### Cold-Start Test Subset Breakdown (`coldstart` model)
 
-| subset | test_rows | share | AUC | GAUC | NDCG@10 | Recall@10 |
-|---|---|---|---|---|---|---|
-| all_test | 153,900 | 100.00% | 0.5826 | 0.5218 | 0.5449 | 0.8400 |
-| new_ad_rows | 22,513 | 14.63% | 0.5981 | 0.5509 | 0.7088 | 0.9122 |
-| new_user_rows | 14,479 | 9.41% | 0.5171 | 0.4879 | 0.6395 | 0.9221 |
-| both_cold_rows | 2,199 | 1.43% | 0.4906 | 0.4666 | 0.7872 | 0.9502 |
-| warm_rows | 119,107 | 77.39% | 0.5870 | 0.5223 | 0.5521 | 0.8469 |
+| subset | test_rows | share | AUC | GAUC | NDCG@10 | Recall@10 | HitRate@10 |
+|---|---|---|---|---|---|---|---|
+| all_test | 153,900 | 100.00% | 0.5826 | 0.5218 | 0.5449 | 0.8400 | 0.8943 |
+| new_ad_rows | 22,513 | 14.63% | 0.5981 | 0.5507 | 0.7088 | 0.9122 | 0.9300 |
+| new_user_rows | 14,479 | 9.41% | 0.5171 | 0.4879 | 0.6395 | 0.9221 | 0.9496 |
+| both_cold_rows | 2,199 | 1.43% | 0.4906 | 0.4666 | 0.7872 | 0.9502 | 0.9579 |
+| warm_rows | 119,107 | 77.39% | 0.5870 | 0.5223 | 0.5521 | 0.8469 | 0.8980 |
 
 ---
 
-## 4. Key Takeaways & Honest Analysis
+## 5. Key Takeaways & Honest Analysis
 
 - **PyTorch FM (`fm`)** is the strongest *personalized per-user ranking* model: it beats the baseline on both **GAUC (`0.5374` vs `0.5202`, `+0.0172`)** and **AUC (`0.5671` vs `0.5397`, `+0.0274`)**, and achieves the best **LogLoss (`0.2022`)**, **NDCG@5/10**, **Recall@5/10**, and **MRR (`0.4739`)**.
 - **Cold-start (`coldstart`)** achieves the highest overall **AUC (`0.5826`, `+0.0429`)** and beats baseline **GAUC (`0.5218`)** by combining user propensity bias with metadata similarity on the **22,513** unseen-ad test rows (where it reaches **AUC `0.5981`**, **GAUC `0.5509`**).
@@ -123,9 +161,9 @@ Reference baseline from `README.md`: **AUC = 0.5397, GAUC = 0.5202**.
 
 ---
 
-## 5. Known Limitations
+## 6. Known Limitations
 
-- **Metric availability**: `evaluation/metrics.py` computes `AUC`, `LogLoss`, `GAUC`, `NDCG@5`, `Recall@5`, `NDCG@10`, `Recall@10`, and `MRR`. `HitRate@10` is not implemented in Atif's evaluation module, so `run_all.py` reports the exact metrics returned by `evaluation.metrics.evaluate`.
+- **`HitRate@10` definition**: `evaluation/metrics.py` computes `AUC`, `LogLoss`, `GAUC`, `NDCG@5`, `Recall@5`, `NDCG@10`, `Recall@10`, and `MRR` (no `HitRate@10`). To avoid modifying Atif's `evaluation/`, `HitRate@10` is computed in `models/common.py` (`hit_rate_at_k`) using the exact same per-user grouping, positive-click user filter (`clk.sum() > 0`), and `default_rng(seed)` tie-breaking as `Recall@10`, measuring the fraction of users with at least one clicked ad among their top-10 ranked impressions.
 - **Validation vs. test split shift**: `valid` is a random 10% sample from days 1–7, whereas `test` is day 8 (chronological). Models with user/ad ID parameters (`svd`, `fm`, `itemknn`/`userknn`) score higher on `valid` than on `test` because user/ad overlap with `train` is higher in days 1–7.
 - **Unbounded Cornac scores**: Cornac `ItemKNN`, `UserKNN`, and `SVD` emit raw rating predictions that can lie slightly outside `[0, 1]`, so Atif's `evaluate()` reports `LogLoss = nan` for those three variants.
 - **Short impression lists**: Ranking metrics evaluate each user's logged day-8 impressions (often short lists), which makes `Recall@10` appear high (`~0.83–0.84`) across all models.

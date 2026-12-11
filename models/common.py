@@ -149,14 +149,51 @@ def save_predictions(
     return out_path
 
 
+def hit_rate_at_k(
+    df: pd.DataFrame,
+    scores: np.ndarray | pd.Series | Sequence[float] | None = None,
+    k: int = 10,
+    seed: int = 0,
+) -> float:
+    """Compute per-user HitRate@k over users with >=1 click, matching evaluation/metrics.py grouping."""
+    if k <= 0:
+        raise ValueError(f"k must be positive, got {k}")
+    score_col = scores if scores is not None else df["score"]
+    work = pd.DataFrame(
+        {
+            "u": np.asarray(df["userid"]),
+            "y": np.asarray(df["clk"]),
+            "s": np.asarray(score_col, dtype=float),
+        }
+    )
+    if not np.isfinite(work["s"]).all():
+        raise ValueError("scores contain NaN or inf")
+
+    # Match evaluation/metrics.py: break score ties randomly with default_rng(seed), rank per user
+    work["tie"] = np.random.default_rng(seed).random(len(work))
+    work = work.sort_values(["u", "s", "tie"], ascending=[True, False, True])
+    work["pos_in_list"] = work.groupby("u").cumcount() + 1
+
+    clicks = work.groupby("u")["y"].sum()
+    clicks = clicks[clicks > 0]
+    if len(clicks) == 0:
+        return float("nan")
+
+    hits = work[(work["y"] == 1) & (work["pos_in_list"] <= k)]
+    hit_users = hits.groupby("u").size().reindex(clicks.index, fill_value=0) > 0
+    return float(hit_users.mean())
+
+
 def evaluate_predictions(
     df: pd.DataFrame,
     scores: np.ndarray | pd.Series | Sequence[float],
     ks: tuple[int, ...] = (5, 10),
     seed: int = 0,
 ) -> dict[str, float]:
-    """Evaluate scores against clk using Atif's evaluation.metrics.evaluate."""
-    return atif_evaluate(df["userid"], df["clk"], scores, ks=ks, seed=seed)
+    """Evaluate scores against clk using Atif's evaluation.metrics.evaluate plus HitRate@10."""
+    out = atif_evaluate(df["userid"], df["clk"], scores, ks=ks, seed=seed)
+    out["HitRate@10"] = hit_rate_at_k(df, scores=scores, k=10, seed=seed)
+    return out
 
 
 def save_checkpoint(
@@ -180,12 +217,24 @@ def save_checkpoint(
 
 
 def load_checkpoint(
-    filename: str,
+    filename_or_variant: str,
     ckpt_dir: str | Path = DEFAULT_CKPT_DIR,
     map_location: str = "cpu",
+    seed: int = 42,
 ) -> Any:
-    """Load a saved model artifact from models/checkpoints/<filename>."""
-    path = Path(ckpt_dir) / filename
+    """Load a saved model artifact by filename (e.g. 'fm_seed42.pt') or variant name (e.g. 'fm')."""
+    base = Path(ckpt_dir)
+    path = base / filename_or_variant
+    if not path.exists() and Path(filename_or_variant).suffix == "":
+        pt_candidate = base / f"{filename_or_variant}_seed{seed}.pt"
+        pkl_candidate = base / f"{filename_or_variant}_seed{seed}.pkl"
+        if pt_candidate.exists():
+            from models.fm import FMRunner
+
+            return FMRunner.load(pt_candidate.name, ckpt_dir=ckpt_dir)
+        if pkl_candidate.exists():
+            path = pkl_candidate
+
     if not path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
     if path.suffix in {".pt", ".pth"}:
