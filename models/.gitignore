@@ -5,3 +5,8 @@ checkpoints/*.pkl
 checkpoints/*.pickle
 checkpoints/*.npz
 checkpoints/*.joblib
+
+# Keep representative FM checkpoint (~24 MB) and sub-20 MB baseline checkpoints tracked
+!checkpoints/fm_seed42.pt
+!checkpoints/mostpop_seed*.pkl
+!checkpoints/tfidf_seed*.pkl
