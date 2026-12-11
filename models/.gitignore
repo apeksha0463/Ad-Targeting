@@ -1,0 +1,7 @@
+# Ignore large trained model checkpoint binaries inside models/checkpoints/
+checkpoints/*.pt
+checkpoints/*.pth
+checkpoints/*.pkl
+checkpoints/*.pickle
+checkpoints/*.npz
+checkpoints/*.joblib
