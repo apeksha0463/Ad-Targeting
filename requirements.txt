@@ -3,3 +3,5 @@ pandas
 pyarrow
 scikit-learn
 huggingface_hub
+matplotlib
+scipy
