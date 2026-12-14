@@ -29,12 +29,17 @@ Results are written to `results/day11/SUMMARY.md` (plus a log for each step), an
 - `reports/day11_mostpop_val.json`: MostPop validation baseline
 - `reranking/propensities.json`, `reranking/bias_audit.md`
 
-## 4. See the UI on the small subset
+## 4. Run the app (lightweight, ~1 min setup)
 
-```
-streamlit run app/streamlit_app.py
-```
-It opens at http://localhost:8501. The UI uses only `ui_data/` (already in the repo: 150 test users, 3,149 ads), so it needs no download.
+Needs only Python. It installs just 4 packages (`app/requirements.txt`) and reads `ui_data/` (150 test users, 3,149 ads, ~5 MB, already in the repo). No dataset download, no Docker.
+
+- Windows: double-click `run_app.bat`
+- macOS/Linux: `./run_app.sh`
+- or: `pip install -r app/requirements.txt` then `streamlit run app/streamlit_app.py`
+
+It opens at http://localhost:8501. Pick a user in the sidebar (users with the most ads first), set top k, and move the debiasing slider.
+
+To get a shareable link: after pushing, go to share.streamlit.io -> New app -> repo `apeksha0463/Ad-Targeting`, branch `main`, file `app/streamlit_app.py`. It uses `app/requirements.txt` automatically.
 
 ## 5. Commit and push
 
