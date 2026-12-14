@@ -1,0 +1,19 @@
+# Local stand-ins for Amazon OpenSearch Service and Amazon Neptune (dev/CI only).
+#   docker compose up -d
+#   export OPENSEARCH_URL=http://localhost:9200 NEPTUNE_ENDPOINT=localhost
+services:
+  opensearch:
+    image: opensearchproject/opensearch:2.17.1
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true          # local only; never on a shared host
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
+    ports: ["9200:9200"]
+
+  gremlin:
+    image: tinkerpop/gremlin-server:3.7.2       # same TinkerPop line as Neptune 1.3/1.4
+    ports: ["8182:8182"]
+    volumes:
+      # string vertex ids ("user:123"), like Neptune
+      - ./retrieval/local/tinkergraph.properties:/opt/gremlin-server/conf/tinkergraph-empty.properties:ro

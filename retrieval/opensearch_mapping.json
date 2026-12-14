@@ -1,0 +1,39 @@
+{
+  "settings": {
+    "index": {
+      "knn": true,
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "refresh_interval": "30s"
+    },
+    "similarity": {
+      "default": {"type": "BM25", "k1": 1.2, "b": 0.75}
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "adgroup_id":        {"type": "keyword"},
+      "cate_id":           {"type": "keyword"},
+      "campaign_id":       {"type": "keyword"},
+      "customer":          {"type": "keyword"},
+      "brand":             {"type": "keyword"},
+      "price":             {"type": "float"},
+      "price_tier":        {"type": "keyword"},
+      "ad_text":           {"type": "text", "analyzer": "standard"},
+      "train_impressions": {"type": "integer"},
+      "train_clicks":      {"type": "integer"},
+      "in_train":          {"type": "boolean"},
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 64,
+        "method": {
+          "name": "hnsw",
+          "engine": "lucene",
+          "space_type": "cosinesimil",
+          "parameters": {"m": 16, "ef_construction": 128}
+        }
+      }
+    }
+  }
+}
