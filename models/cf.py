@@ -1,4 +1,5 @@
 """Collaborative filtering models using Cornac (ItemKNN, UserKNN, SVD)."""
+#users who clicked similar ads will like similar ads
 from __future__ import annotations
 
 import argparse
