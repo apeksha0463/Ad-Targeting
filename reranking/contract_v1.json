@@ -1,0 +1,28 @@
+{
+  "contract_version": "1.0.0",
+  "frozen": true,
+  "description": "Reranker <-> app interface. Mirrors reranking/contract.py; do not edit without bumping the version.",
+  "types": {
+    "Candidate": {
+      "adgroup_id": "int", "score": "float", "cate_id": "int",
+      "customer": "int", "brand": "int", "price": "float"
+    },
+    "RerankRequest": {
+      "userid": "int", "candidates": "tuple[Candidate, ...]", "k": "int", "pid": "int | None"
+    },
+    "RankedAd": {
+      "adgroup_id": "int", "rank": "int", "base_score": "float",
+      "propensity": "float", "final_score": "float"
+    },
+    "RerankResponse": {
+      "userid": "int", "items": "tuple[RankedAd, ...]", "reranker": "str",
+      "contract_version": "str"
+    }
+  },
+  "invariants": [
+    "len(items) == min(k, len(candidates))",
+    "rank is 1..len(items) in order of descending final_score",
+    "propensity >= 0.0005 (TAU) for every item",
+    "every item.adgroup_id is one of the request's candidates"
+  ]
+}
