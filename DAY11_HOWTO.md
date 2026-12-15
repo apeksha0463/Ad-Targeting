@@ -14,6 +14,7 @@ cd Ad-Targeting
 python -m venv .venv
 # Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+pip install -r requirements_models.txt   # torch, needed for the model tests
 ```
 
 ## 3. Get the results

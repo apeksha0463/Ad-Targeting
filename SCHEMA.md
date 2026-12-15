@@ -67,7 +67,7 @@ Primary key: `(split, row_id)`; `event_idx` is unique across all three splits.
 
 `data/day11/stats.json`: every count in `docs/day11_data_report.md`.
 
-## 4. OpenSearch index `ads` (`retrieval/opensearch_mapping.json`)
+## 4. OpenSearch index `team1_ads` (`retrieval/opensearch_mapping.json`)
 
 `_id` = adgroup_id. Fields: keyword IDs (`adgroup_id, cate_id, campaign_id, customer,
 brand, price_tier`), `price` float, `ad_text` text (BM25, k1 1.2, b 0.75),

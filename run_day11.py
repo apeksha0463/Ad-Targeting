@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "results" / "day11"
 PY = sys.executable
 
-TESTS = ["tests/test_no_secrets.py", "tests/test_day11_pipeline.py", "tests/test_retrieval.py",
+TESTS = ["tests/test_models.py", "tests/test_no_secrets.py", "tests/test_day11_pipeline.py", "tests/test_retrieval.py",
          "tests/test_cornac_coldstart.py", "tests/test_reranking.py"]
 
 
@@ -32,10 +32,14 @@ def steps(quick, live):
               ("verify_day11", [PY, "-m", "data_pipeline.verify_day11"]),
               ("mostpop_val", [PY, "-m", "models.mostpop_smoke", "--max-users", "5000"])]
     s += [("bias_audit", [PY, "-m", "reranking.bias_audit"]),
+          ("rerank_tradeoff", [PY, "-m", "reranking.tradeoff"]),
           ("pytest", [PY, "-m", "pytest", "-q", "-p", "no:warnings", *TESTS])]
     if live:
-        s += [("opensearch_ingest", [PY, "-m", "retrieval.ingest_opensearch", "--recreate"]),
-              ("opensearch_verify", [PY, "-m", "retrieval.verify_opensearch"])]
+        s += [("candidate_recall_ui", [PY, "-m", "retrieval.candidates", "--ui-subset"])]
+        if not quick:
+            s += [("opensearch_ingest", [PY, "-m", "retrieval.ingest_opensearch", "--recreate"]),
+                  ("opensearch_verify", [PY, "-m", "retrieval.verify_opensearch"]),
+                  ("candidate_recall", [PY, "-m", "retrieval.candidates"])]
     return s
 
 
