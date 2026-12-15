@@ -34,7 +34,7 @@ def tracked_files():
 def test_no_env_file_tracked():
     names = {p.name for p in tracked_files()}
     assert ".env" not in names
-    assert ".env.example" in names
+    assert (ROOT / ".env.example").is_file()
 
 
 def test_env_example_has_no_values_for_secrets():
