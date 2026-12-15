@@ -2,7 +2,7 @@
 
 | file | purpose |
 |---|---|
-| `opensearch_mapping.json` | index `ads`: BM25 `ad_text` + 64-d `embedding` (HNSW, cosine) + metadata |
+| `opensearch_mapping.json` | index `team1_ads`: BM25 `ad_text` + 64-d `embedding` (HNSW, cosine) + metadata |
 | `ingest_opensearch.py` | creates the index and bulk-ingests `data/day11/ads.parquet` (train ads; `--include-cold` adds cold ads) |
 | `verify_opensearch.py` | live proof: `_count`, one hybrid BM25 + k-NN query; the probe ad must be the top hit and the median `took` must be < 20 ms |
 | `neptune_export.py` | **train-only** vertex/edge CSVs (Neptune Gremlin bulk format) + `manifest.json` |

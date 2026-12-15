@@ -88,10 +88,10 @@ def test_export_refuses_time_overlap(day11, tmp_path):
 def test_live_opensearch(day11):
     from retrieval import settings
     ads_path = day11 / "day11" / "ads.parquet"
-    assert ingest_opensearch.main(["--ads", str(ads_path), "--index", "ads_pytest",
+    assert ingest_opensearch.main(["--ads", str(ads_path), "--index", "team1_ads_pytest",
                                    "--recreate"]) == 0
-    assert verify_opensearch.main(["--ads", str(ads_path), "--index", "ads_pytest"]) == 0
-    settings.opensearch_client().indices.delete(index="ads_pytest")
+    assert verify_opensearch.main(["--ads", str(ads_path), "--index", "team1_ads_pytest"]) == 0
+    settings.opensearch_client().indices.delete(index="team1_ads_pytest")
 
 
 @pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with Gremlin Server running")
@@ -101,3 +101,41 @@ def test_live_gremlin(day11):
     neptune_export.export(day11 / "day11", out)
     neptune_loader.gremlin_load(out, drop_first=True)
     assert verify_neptune.main(["--csv-dir", str(out), "--data-dir", str(day11 / "day11")]) == 0
+
+
+# ------------------------------------------------------------ hybrid / RRF
+from retrieval import candidates, hybrid  # noqa: E402
+
+
+def test_rrf_fuse_rewards_agreement():
+    fused = hybrid.rrf_fuse([["a", "b", "c"], ["c", "a", "d"]], k=4)
+    order = [d for d, _, _ in fused]
+    assert order[0] == "a" and order[1] == "c"          # in both lists
+    assert fused[0][1] == pytest.approx(1 / 61 + 1 / 62)
+    assert set(order) == {"a", "b", "c", "d"}
+
+
+def test_hybrid_queries_have_filters():
+    q = hybrid.knn_query([0.0] * 64, 5, filters=[{"term": {"in_train": True}}])
+    assert q["query"]["knn"]["embedding"]["filter"]["bool"]["filter"][0]["term"]
+    assert hybrid.bm25_query("x", 5)["query"]["match"]["ad_text"]["query"] == "x"
+
+
+def test_user_query_uses_history_only():
+    text, cc = candidates.user_query([5, 5, 7, 0], [9, 0, 9])
+    assert text.startswith("category 5") and "brand 9" in text and cc[5] == 2
+
+
+def test_default_index_has_team_prefix(monkeypatch):
+    from retrieval import settings
+    monkeypatch.delenv("OPENSEARCH_INDEX", raising=False)
+    assert settings.opensearch_index().startswith("team1_")
+
+
+@pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with OpenSearch running")
+def test_live_candidate_recall_on_ui_subset(tmp_path):
+    res = candidates.main(["--ui-subset", "--index", "team1_ads_pytest_ui", "--out", str(tmp_path)])
+    n = res["indexed_ads"]
+    assert res["users_evaluated"] > 20
+    assert res["recall"]["rrf"]["@100"] > 100 / n      # beats random
+    assert (tmp_path / "candidate_recall.md").exists()

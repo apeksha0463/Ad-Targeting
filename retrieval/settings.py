@@ -43,7 +43,7 @@ def opensearch_client():
 
 
 def opensearch_index():
-    return env("OPENSEARCH_INDEX", "ads")
+    return env("OPENSEARCH_INDEX", "team1_ads")
 
 
 # ------------------------------------------------------------------- Neptune
