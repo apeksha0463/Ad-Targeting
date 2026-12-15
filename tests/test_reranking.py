@@ -92,3 +92,97 @@ def test_streamlit_skeleton_loads_catalog():
     assert at.title[0].value.startswith("Ad Targeting")
     assert any(m.label == "Ads in catalog" for m in at.metric)
     assert len(at.dataframe) >= 1
+
+
+# ---------------------------------------------------------------- policies
+from reranking import explain, policies, tradeoff  # noqa: E402
+
+
+def _cands():
+    return pd.DataFrame({
+        "adgroup_id": [1, 2, 3, 4, 5, 6],
+        "score": [0.9, 0.85, 0.8, 0.5, 0.4, 0.3],
+        "cate_id": [7, 7, 7, 8, 9, 7],
+        "brand": [1, 1, 2, 3, 0, 1],
+        "customer": [100, 100, 100, 200, 300, 100],
+        "price": [0.1, 0.1, 0.2, 0.6, 0.9, 0.1],
+        "train_impressions": [500, 400, 300, 10, 1, 0],
+        "propensity": [1.0, 0.8, 0.6, 0.02, TAU, TAU],
+        "clk": [0, 1, 0, 0, 1, 0],
+    })
+
+
+def test_baseline_keeps_model_order():
+    top = policies.rerank_frame(_cands(), policies.Policy(), 4, 10_000, 1000)
+    assert list(top.adgroup_id) == [1, 2, 3, 4]
+
+
+def test_mmr_increases_diversity():
+    base = policies.rerank_frame(_cands(), policies.Policy(), 3, 10_000, 1000)
+    div = policies.rerank_frame(_cands(), policies.Policy(lam=0.3), 3, 10_000, 1000)
+    assert div.cate_id.nunique() > base.cate_id.nunique()
+    assert div.adgroup_id.iloc[0] == 1          # most relevant ad still first
+
+
+def test_advertiser_cap():
+    top = policies.rerank_frame(_cands(), policies.Policy(cap=1), 3, 10_000, 1000)
+    assert top.customer.value_counts().max() == 1
+
+
+def test_ips_lifts_tail_ads():
+    base = policies.rerank_frame(_cands(), policies.Policy(), 6, 10_000, 1000)
+    ips = policies.rerank_frame(_cands(), policies.Policy(beta=1.0), 6, 10_000, 1000)
+    rank = lambda t, a: list(t.adgroup_id).index(a)
+    assert rank(ips, 5) < rank(base, 5)
+
+
+def test_novelty_is_bounded_and_monotone():
+    n = policies.novelty(np.array([0, 10, 1000]), 10_000, 1000)
+    assert ((n >= 0) & (n <= 1)).all() and n[0] > n[1] > n[2]
+
+
+def test_pipeline_honours_contract():
+    resp = policies.rerank_pipeline(9, _cands(), policies.Policy("combined", 0.25, 0.1, 0.7, 2),
+                                    4, 10_000, 1000)
+    assert [i.rank for i in resp.items] == [1, 2, 3, 4]
+    assert all(i.propensity >= TAU for i in resp.items)
+    scores = [i.final_score for i in resp.items]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_tradeoff_on_real_subset(tmp_path):
+    t, info = tradeoff.run(ROOT / "ui_data", k=10)
+    assert info["users"] > 50 and len(t) == len(tradeoff.POLICIES)
+    cap1 = t.set_index("policy").loc["cap1"]
+    assert cap1.max_per_adv == 1.0
+    base = t.set_index("policy").loc["baseline"]
+    assert t.set_index("policy").loc["mmr_l0.5"].ILD > base.ILD
+    assert t.set_index("policy").loc["ips_b0.5"].tail_share > base.tail_share
+    tradeoff.write(t, info, tmp_path)
+    assert (tmp_path / "tradeoff.md").exists()
+
+
+def test_explanations_and_logging(tmp_path):
+    ad = {"cate_id": 7, "brand": 0, "customer": 1, "train_impressions": 0,
+          "train_clicks": 0, "propensity": TAU}
+    why = explain.reasons(ad, base_rank=5, final_rank=2, cate_hist=[7, 7, 3],
+                          brand_hist=[], global_ctr=0.05)
+    text = " ".join(why)
+    assert "category 7 2 times" in text and "New ad" in text and "Moved up 3" in text
+    explain.log_event(tmp_path, "feedback", {"userid": 1, "adgroup_id": 2, "feedback": 1})
+    rec = json.loads((tmp_path / "feedback.jsonl").read_text().strip())
+    assert rec["feedback"] == 1 and "ts" in rec
+
+
+def test_app_feedback_writes_log(tmp_path, monkeypatch):
+    st_testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("AD_APP_LOG_DIR", str(tmp_path))
+    at = st_testing.AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    assert [t.label for t in at.tabs] == ["Recommendations", "Bias audit", "Trade-offs", "Logs"]
+    at.button[0].click().run()
+    assert (tmp_path / "exposure.jsonl").exists() and (tmp_path / "feedback.jsonl").exists()
+    for preset in ("Diverse (MMR)", "Fair to advertisers", "Debias exposure (IPS)", "Balanced"):
+        at.radio[0].set_value(preset).run()
+        assert not at.exception, preset
