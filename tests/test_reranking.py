@@ -180,7 +180,8 @@ def test_app_feedback_writes_log(tmp_path, monkeypatch):
     at = st_testing.AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=60)
     at.run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Recommendations", "Bias audit", "Trade-offs", "Logs"]
+    assert [t.label for t in at.tabs] == ["Recommendations", "Live retrieval", "Bias audit",
+                                          "Trade-offs", "Logs"]
     at.button[0].click().run()
     assert (tmp_path / "exposure.jsonl").exists() and (tmp_path / "feedback.jsonl").exists()
     for preset in ("Diverse (MMR)", "Fair to advertisers", "Debias exposure (IPS)", "Balanced"):

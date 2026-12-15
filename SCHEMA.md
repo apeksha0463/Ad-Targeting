@@ -81,11 +81,11 @@ Gremlin bulk-load CSVs in `data/neptune/`:
 | file | ~label | ~id | properties |
 |---|---|---|---|
 | vertices_user.csv | user | `user:<userid>` | age_level, final_gender_code, cms_segid, cms_group_id, pvalue_level, shopping_level, occupation, new_user_class_level (Int) |
-| vertices_ad.csv | ad | `ad:<adgroup_id>` | price (Double), campaign_id (Int) |
+| vertices_ad.csv | ad | `ad:<adgroup_id>` | price (Double), campaign_id (Int), is_cold_start (Bool: true = ad never seen in train, metadata edges only) |
 | vertices_category.csv | category | `category:<cate_id>` | |
 | vertices_brand.csv | brand | `brand:<brand>` (brand 0 skipped) | |
 | vertices_advertiser.csv | advertiser | `advertiser:<customer>` | |
-| edges_impressed.csv | impressed | `impressed:<n>` user -> ad | impressions (Int), clicks (Int) |
+| edges_impressed.csv | impressed | `impressed:<n>` user -> ad | impressions (Int), clicks (Int); **train only**, never to a cold ad |
 | edges_in_category.csv | in_category | ad -> category | |
 | edges_has_brand.csv | has_brand | ad -> brand | |
 | edges_by_advertiser.csv | by_advertiser | ad -> advertiser | |

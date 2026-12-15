@@ -55,11 +55,17 @@ def test_neptune_export_is_train_only(day11):
     users = pd.read_csv(day11 / "neptune" / "vertices_user.csv")
     ads = pd.read_csv(day11 / "neptune" / "vertices_ad.csv")
     assert set(users["~id"]) == {f"user:{u}" for u in train.userid.unique()}
-    assert set(ads["~id"]) == {f"ad:{a}" for a in train.adgroup_id.unique()}
-    cold = pd.read_parquet(d / "test_cold.parquet").adgroup_id
-    assert not set(ads["~id"]) & {f"ad:{a}" for a in cold}
+    warm = ads[~ads["is_cold_start:Bool"]]
+    assert set(warm["~id"]) == {f"ad:{a}" for a in train.adgroup_id.unique()}
+    # cold-start ads exist only as metadata vertices: no impressed edge reaches them
+    cold = {f"ad:{a}" for a in pd.read_parquet(d / "test_cold.parquet").adgroup_id}
+    assert cold and cold <= set(ads.loc[ads["is_cold_start:Bool"], "~id"])
     imp = pd.read_csv(day11 / "neptune" / "edges_impressed.csv")
+    assert not cold & set(imp["~to"])
     assert imp["impressions:Int"].sum() == len(train)
+    cat = pd.read_csv(day11 / "neptune" / "edges_in_category.csv")
+    assert cold <= set(cat["~from"])                     # reachable via category
+    assert m["cold_ads"] == len(cold | set(ads.loc[ads["is_cold_start:Bool"], "~id"]))
     assert m["vertices"] == sum(len(pd.read_csv(p)) for p in (day11 / "neptune").glob("vertices_*.csv"))
 
 
@@ -139,3 +145,74 @@ def test_live_candidate_recall_on_ui_subset(tmp_path):
     assert res["users_evaluated"] > 20
     assert res["recall"]["rrf"]["@100"] > 100 / n      # beats random
     assert (tmp_path / "candidate_recall.md").exists()
+
+
+def test_export_without_cold(day11):
+    m = neptune_export.export(day11 / "day11", day11 / "neptune_nocold", include_cold=False)
+    assert m["cold_ads"] == 0
+
+
+# ------------------------------------------------------ settings / placeholders
+from retrieval import graph_recs, settings  # noqa: E402
+
+
+def test_aws_mode_refuses_placeholders(monkeypatch):
+    for k in ("OPENSEARCH_URL", "OPENSEARCH_HOST", "OPENSEARCH_USER", "OPENSEARCH_PASSWORD",
+              "NEPTUNE_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("OPENSEARCH_MODE", "aws")
+    monkeypatch.setenv("NEPTUNE_MODE", "aws")
+    with pytest.raises(RuntimeError, match="OPENSEARCH_HOST"):
+        settings.opensearch_client()
+    with pytest.raises(RuntimeError, match="NEPTUNE_ENDPOINT"):
+        settings.neptune_ws_url()
+    monkeypatch.setenv("OPENSEARCH_HOST", "search-team1-abc123.ap-south-1.es.amazonaws.com")
+    with pytest.raises(RuntimeError, match="OPENSEARCH_USER, OPENSEARCH_PASSWORD"):
+        settings.opensearch_client()
+
+
+def test_aws_mode_builds_course_style_connection(monkeypatch):
+    monkeypatch.delenv("OPENSEARCH_URL", raising=False)
+    monkeypatch.setenv("OPENSEARCH_MODE", "aws")
+    monkeypatch.setenv("OPENSEARCH_HOST", "https://search-team1-abc123.ap-south-1.es.amazonaws.com/")
+    monkeypatch.setenv("OPENSEARCH_USER", "team1")
+    monkeypatch.setenv("OPENSEARCH_PASSWORD", "not-a-real-password")
+    c = settings.opensearch_client()
+    conn = c.transport.connection_pool.connections[0]
+    assert conn.host == "https://search-team1-abc123.ap-south-1.es.amazonaws.com:443"
+    monkeypatch.setenv("NEPTUNE_MODE", "aws")
+    monkeypatch.setenv("NEPTUNE_ENDPOINT", "team1.cluster-abc123.ap-south-1.neptune.amazonaws.com")
+    assert settings.neptune_ws_url() == \
+        "wss://team1.cluster-abc123.ap-south-1.neptune.amazonaws.com:8182/gremlin"
+
+
+def test_local_mode_defaults(monkeypatch):
+    for k in ("OPENSEARCH_URL", "OPENSEARCH_MODE", "NEPTUNE_MODE", "NEPTUNE_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    conn = settings.opensearch_client().transport.connection_pool.connections[0]
+    assert conn.host == "http://localhost:9200"
+    assert settings.neptune_ws_url() == "ws://localhost:8182/gremlin"
+
+
+@pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with Gremlin Server running")
+def test_live_graph_recs(day11, monkeypatch):
+    from retrieval import neptune_loader
+    monkeypatch.setenv("NEPTUNE_MODE", "local")
+    out = day11 / "neptune_recs"
+    neptune_export.export(day11 / "day11", out)
+    neptune_loader.gremlin_load(out, drop_first=True)
+    train = pd.read_parquet(day11 / "day11" / "train.parquet")
+    user = int(train.userid.value_counts().index[0])
+    seen = set(train.loc[train.userid == user, "adgroup_id"])
+    cold = set(pd.read_parquet(day11 / "day11" / "test_cold.parquet").adgroup_id)
+    g, conn = settings.gremlin_traversal()
+    try:
+        r = graph_recs.recommend(g, user, top_k=5)
+        missing = graph_recs.recommend(g, 10**9, top_k=5)
+    finally:
+        conn.close()
+    assert len(r["peers"]["rows"]) == 5 and f"user:{user}" not in set(r["peers"]["rows"].peer)
+    assert len(r["cf"]["rows"]) and not set(r["cf"]["rows"].adgroup_id) & seen
+    assert len(r["cold"]["rows"]) and set(r["cold"]["rows"].adgroup_id) <= cold
+    assert all("category:" in p for p in r["cold"]["rows"].path)
+    assert all(v["rows"].empty for v in missing.values())     # unknown user: no crash

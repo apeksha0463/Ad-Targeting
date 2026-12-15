@@ -1,7 +1,7 @@
 # Project status by team member
 
 Checked against the team plan (section 9, module assignments). "Proof" is a command
-that passes, or an output file in the repo. All tests: `pytest tests/` gives **57 passed**
+that passes, or an output file in the repo. All tests: `pytest tests/` gives **62 passed**
 (the live OpenSearch/Gremlin tests need `RUN_LIVE_RETRIEVAL=1` and `docker compose up -d`).
 
 ## Repository structure (planned vs present)
@@ -13,7 +13,7 @@ that passes, or an output file in the repo. All tests: `pytest tests/` gives **5
 | `models/` | present |
 | `reranking/` | present |
 | `app/` | present |
-| `notebooks/` | present: `01_end_to_end_walkthrough.ipynb` (executed, 0 errors) |
+| `notebooks/` | present: `01_end_to_end_walkthrough.ipynb`, `02_opensearch_neptune_integration.ipynb` (both executed, 0 errors) |
 | `evaluation/` | present |
 | extra | `deploy/` (EC2), `docs/`, `reports/`, `tests/`, `ui_data/` |
 
@@ -40,7 +40,10 @@ that passes, or an output file in the repo. All tests: `pytest tests/` gives **5
 | Hybrid BM25 + vector retrieval | done | `opensearch_mapping.json` (BM25 + 64-d HNSW); `verify_opensearch.py`: probe ad is top hit, median 6 ms (local) |
 | RRF | done | `hybrid.py` (client-side RRF, k = 60) + tests |
 | Candidate recall evaluation | done (subset) | `reports/candidate_recall.md`: 66 real users, Recall@100 BM25 0.351, RRF 0.357, kNN 0.158, random 0.032. Full-data run: `python -m retrieval.candidates` |
-| Neptune graph ingestion | done (local) | train-only CSVs + loader; V/E counts, 1 `.path()` and 0 leaked vertices verified on Gremlin Server 3.7.2 |
+| Neptune graph ingestion | done (local) | train-only CSVs + loader, cold-start ads as metadata-only vertices; V/E counts, 1 `.path()`, 0 leaked users, 0 impressed edges on cold ads (Gremlin Server 3.7.2) |
+| Gremlin candidate generation (Day 8 lab) | done (local) | `retrieval/graph_recs.py`: 2-hop lookalikes, 3-hop CF with fan-out cap, cold-start rescue via category with `.path()`; `test_live_graph_recs` |
+| OpenSearch + Neptune in the app | done | **Live retrieval** tab: BM25 / k-NN / RRF and graph candidates; clear message when not configured or unreachable |
+| AWS connection placeholders | done | `.env.example` (`REPLACE_WITH_...`), `OPENSEARCH_MODE` / `NEPTUNE_MODE` = `aws` or `local`; `notebooks/02_opensearch_neptune_integration.ipynb` |
 | EC2 setup and deployment | done (tested in container) | `deploy/ec2_user_data.sh` + systemd unit; tested on Ubuntu 24.04: app healthy, HTTP 200 |
 | Live AWS OpenSearch / Neptune / EC2 | **not verified** | needs the team's AWS account; fill `.env` and rerun the verify scripts |
 

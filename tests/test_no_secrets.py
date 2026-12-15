@@ -17,7 +17,7 @@ PATTERNS = {
     "Hugging Face token": re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"),
     "Slack token": re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
     "password assignment": re.compile(
-        r"(?i)\b(password|passwd|secret|api_key|token)\s*=\s*['\"][^'\"\s]{6,}['\"]"),
+        r"(?i)\b(password|passwd|secret|api_key|token)\s*=\s*['\"](?!REPLACE_WITH_)[^'\"\s]{6,}['\"]"),
 }
 SKIP_SUFFIXES = {".parquet", ".png", ".jpg", ".pkl", ".pt", ".npz", ".zip"}
 
@@ -37,11 +37,12 @@ def test_no_env_file_tracked():
     assert (ROOT / ".env.example").is_file()
 
 
-def test_env_example_has_no_values_for_secrets():
+def test_env_example_has_only_placeholders_for_secrets():
     for line in (ROOT / ".env.example").read_text().splitlines():
         key, _, val = line.partition("=")
-        if any(s in key for s in ("PASSWORD", "TOKEN", "SECRET")):
-            assert val.strip() == "", f"{key} must be empty in .env.example"
+        if any(s in key for s in ("PASSWORD", "TOKEN", "SECRET", "USER")) and not key.startswith("#"):
+            v = val.strip()
+            assert v == "" or v.startswith("REPLACE_WITH_"), f"{key} must be a placeholder in .env.example"
 
 
 def test_no_secrets_in_tracked_files():

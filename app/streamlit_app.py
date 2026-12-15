@@ -9,6 +9,9 @@
   list shown (logs/exposure.jsonl) and every click on a feedback button
   (logs/feedback.jsonl)
 * shows the bias audit and the policy trade-off analysis
+* "Live retrieval" tab: BM25 / k-NN / RRF candidates from OpenSearch and
+  2-hop / 3-hop / cold-start graph candidates from Neptune, local or AWS
+  (connection details come from .env, see .env.example)
 """
 from __future__ import annotations
 
@@ -139,6 +142,77 @@ def recommend_tab(catalog, rows, user, k, policy):
                       "customer", "in_train", "clk"]], width="stretch", hide_index=True)
 
 
+@st.cache_data(ttl=60, show_spinner="Checking OpenSearch and Neptune...")
+def service_status(index, settings_fingerprint):
+    from retrieval import live
+    return live.opensearch_status(index), live.neptune_status()
+
+
+def _status_line(st_obj, s):
+    extra = {"OpenSearch": f"{s.get('docs', 0):,} docs in '{s.get('index')}'",
+             "Neptune": f"{s.get('vertices', 0):,} vertices, {s.get('cold_ads', 0):,} cold-start ads"}
+    if s["ok"]:
+        st_obj.success(f"{s['service']} ({s['mode']} mode): connected · {extra[s['service']]}")
+    else:
+        st_obj.warning(f"{s['service']} ({s['mode']} mode): {s['detail']}")
+
+
+def live_tab(rows, user):
+    try:
+        from retrieval import live, settings
+    except ImportError as e:
+        st.info(f"Live retrieval needs opensearch-py and gremlinpython ({e}).")
+        return
+    st.markdown("Stage 1 candidate generation. Connection settings come from `.env` "
+                "(`OPENSEARCH_MODE` / `NEPTUNE_MODE` = `local` or `aws`; see `.env.example`).")
+    index = st.text_input("OpenSearch index", settings.opensearch_index(), key="os_index")
+    if st.button("Recheck connections (re-reads .env)", key="recheck"):
+        settings.reload_env()
+        service_status.clear()
+    os_s, nep_s = service_status(index, settings.fingerprint())
+    _status_line(st, os_s)
+    _status_line(st, nep_s)
+
+    last = rows[rows.userid == user].sort_values("row_id").iloc[-1]
+    st.subheader(f"OpenSearch candidates for user {user}")
+    if os_s["ok"]:
+        try:
+            res = live.user_candidates(list(last.cate_his), list(last.brand_his), index=index, k=10)
+            st.caption(f"Query from history: \"{res['query_text']}\" · BM25 + k-NN in {res['took_ms']} ms"
+                       + ("" if res["has_vector"] else " · no vector (no history categories in index)"))
+            cols = st.columns(3)
+            for col, m, title in zip(cols, ("bm25", "knn", "rrf"), ("BM25", "Vector (k-NN)", "Hybrid (RRF)")):
+                col.markdown(f"**{title}**")
+                col.dataframe(pd.DataFrame(res[m]), width="stretch", hide_index=True)
+            q = st.text_input("Free-text BM25 search", "premium product category 6261", key="bm25_q")
+            if q:
+                r = live.text_search(q, index=index, k=10)
+                st.caption(f"{r['total']:,} matches in {r['took_ms']} ms")
+                st.dataframe(pd.DataFrame(r["hits"]), width="stretch", hide_index=True)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"OpenSearch query failed: {e}")
+    else:
+        st.info("Connect OpenSearch to see BM25 / vector / RRF candidates.")
+
+    st.subheader(f"Neptune graph candidates for user {user}")
+    if nep_s["ok"]:
+        try:
+            g = live.graph_candidates(int(user), k=10)
+            if all(v["rows"].empty for v in g.values()):
+                st.info(f"user:{user} is not in the graph (it holds train users only).")
+            names = {"peers": "2-hop lookalike users", "cf": "3-hop collaborative ads",
+                     "cold": "Cold-start ads via category"}
+            for key, title in names.items():
+                st.markdown(f"**{title}** · {g[key]['ms']} ms")
+                st.dataframe(g[key]["rows"], width="stretch", hide_index=True)
+                with st.expander("Gremlin query"):
+                    st.code(g[key]["gremlin"] or "(user not in graph)", language="groovy")
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Neptune query failed: {e}")
+    else:
+        st.info("Connect Neptune to see graph candidates.")
+
+
 def audit_tab():
     p = ROOT / "reranking" / "bias_audit.md"
     st.markdown(p.read_text() if p.exists() else "Run `python -m reranking.bias_audit`.")
@@ -180,14 +254,17 @@ def main():
 
     counts = rows.groupby("userid").adgroup_id.nunique().sort_values(ascending=False, kind="stable")
     user, k, policy = sidebar(counts)
-    t1, t2, t3, t4 = st.tabs(["Recommendations", "Bias audit", "Trade-offs", "Logs"])
+    t1, t2, t3, t4, t5 = st.tabs(["Recommendations", "Live retrieval", "Bias audit",
+                                  "Trade-offs", "Logs"])
     with t1:
         recommend_tab(catalog, rows, user, k, policy)
     with t2:
-        audit_tab()
+        live_tab(rows, user)
     with t3:
-        tradeoff_tab()
+        audit_tab()
     with t4:
+        tradeoff_tab()
+    with t5:
         logs_tab()
 
 

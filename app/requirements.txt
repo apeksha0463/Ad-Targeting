@@ -2,3 +2,7 @@ streamlit>=1.30
 pandas
 pyarrow
 numpy
+# live retrieval tab (optional; the app runs without them)
+opensearch-py>=2.4
+gremlinpython>=3.7,<3.8
+python-dotenv

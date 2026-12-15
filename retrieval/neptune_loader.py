@@ -23,7 +23,8 @@ import pandas as pd
 
 from . import settings
 
-CASTS = {"Int": int, "Long": int, "Double": float, "Float": float, "Bool": bool, "String": str}
+CASTS = {"Int": int, "Long": int, "Double": float, "Float": float, "String": str,
+         "Bool": lambda v: v if isinstance(v, bool) else str(v).strip().lower() == "true"}
 
 
 # ---------------------------------------------------------------- bulk (S3)

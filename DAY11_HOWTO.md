@@ -50,3 +50,18 @@ git commit -m "Day 11 deliverables and results"
 git push origin main
 ```
 `data/` stays git-ignored: commit the code, `docs/`, `reports/`, `reranking/` and `results/`.
+
+## 6. Connect AWS OpenSearch and Neptune
+
+1. `copy .env.example .env` (Windows) or `cp .env.example .env`.
+2. In `.env`: set `OPENSEARCH_MODE=aws`, `NEPTUNE_MODE=aws`, and replace every `REPLACE_WITH_...` / `xxxx`
+   value (OpenSearch host, username, password; Neptune endpoint, S3 bucket, load role ARN). Details: `retrieval/README.md`.
+3. Load and check:
+```
+python -m retrieval.ingest_opensearch --recreate
+python -m retrieval.verify_opensearch
+python -m retrieval.neptune_export
+python -m retrieval.neptune_loader bulk
+python -m retrieval.verify_neptune
+```
+4. In the app, open the **Live retrieval** tab (Neptune answers only from inside its VPC, e.g. the EC2 app server).
