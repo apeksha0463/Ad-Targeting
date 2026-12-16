@@ -85,7 +85,24 @@ p95 **41.3 ms** (stage p95s 12.3 / 11.2 / 18.0 ms). Every slate's timings are in
 `tests/test_latency_coldstart.py` asserts the Stage 2 and Stage 3 budgets on every run and the
 Stage 1 budget against live services (`RUN_LIVE_RETRIEVAL=1`).
 
-## 5. Data and bias (train split)
+## 5. Live on AWS OpenSearch (team1_ads, ap-south-1, 2026-12-16)
+
+`python -m retrieval.ingest_opensearch --recreate --include-cold`: 257,671 ads indexed, 0 errors (3 min 28 s).
+`python -m retrieval.verify_opensearch`: PASS `_count` 257,671 · hybrid hits · probe ad top hit ·
+median took **17.5 ms** (< 20 ms).
+
+Stage 1 OpenSearch channels on 1,000 test users (`reports/stage1_test_aws_opensearch.json`):
+
+| | Recall@100 | server `took` p50 / p95 |
+|---|---|---|
+| BM25 | 0.0919 | |
+| weighted RRF (BM25 + vector) | 0.0864 | 12 / 36 ms (both queries, one `msearch`) |
+
+The client round trip from the build machine (outside India) was p50 265 ms: network distance to
+Mumbai. On the in-VPC EC2 in ap-south-1 the round trip is close to the server time.
+Neptune is VPC-only: load it from Workbench (`docs/AWS_OpenSearch_Neptune_Setup_Guide.pdf`).
+
+## 6. Data and bias (train split)
 
 48,101 users · 226,537 ads · 980,757 impressions · CTR 5.21%. Exposure Gini 0.626 (ads),
 0.730 (advertisers); top 1% of ads get 21.8% of impressions; 47.2% of ads shown once

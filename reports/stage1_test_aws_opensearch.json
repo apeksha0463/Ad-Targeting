@@ -1,0 +1,47 @@
+{
+  "split": "test",
+  "users": 1000,
+  "index": "team1_ads",
+  "graph": false,
+  "pool_size_mean": 100.0,
+  "users_with_click": 1000,
+  "recall@100": {
+    "bm25": 0.0919,
+    "knn": 0.0073,
+    "rrf": 0.0864,
+    "graph_cf": 0.0,
+    "graph_cold": 0.0,
+    "pool": 0.0864
+  },
+  "degraded_users": 0,
+  "cold_ad_clicks": 212,
+  "cold_ad_recall_in_pool": 0.1038,
+  "random_recall@100": 0.00039,
+  "latency_ms": {
+    "opensearch_ms": {
+      "p50": 265.4,
+      "p95": 294.5,
+      "mean": 271.5
+    },
+    "opensearch_took_ms": {
+      "p50": 12.0,
+      "p95": 36.0,
+      "mean": 16.6
+    },
+    "graph_cf_ms": {
+      "p50": 0.0,
+      "p95": 0.0,
+      "mean": 0.0
+    },
+    "graph_cold_ms": {
+      "p50": 0.0,
+      "p95": 0.0,
+      "mean": 0.0
+    },
+    "stage1_total_ms": {
+      "p50": 265.6,
+      "p95": 294.6,
+      "mean": 271.7
+    }
+  }
+}
