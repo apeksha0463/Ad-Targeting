@@ -1,0 +1,20 @@
+{
+  "model_version": "capstone-2026-12-16-ltr_nomodel",
+  "serving_model": "ltr_nomodel",
+  "features": [],
+  "global_ctr": 0.052078139641113956,
+  "alpha_warm": 1.0,
+  "alpha_cold": 1.0,
+  "test_ndcg10": 0.03284237837718323,
+  "offline_latency_ms": {
+    "stage1": {
+      "p50": 13.8,
+      "p95": 38.3,
+      "mean": 17.8
+    },
+    "stage2": {
+      "p50": 6.91,
+      "p95": 7.49
+    }
+  }
+}

@@ -1,0 +1,24 @@
+# data_pipeline/ and evaluation/
+numpy
+pandas
+pyarrow
+scikit-learn
+scipy
+matplotlib
+huggingface_hub
+
+# retrieval/
+opensearch-py>=2.4
+gremlinpython>=3.7,<3.8     # Neptune engine 1.3/1.4 speak TinkerPop 3.7
+boto3
+requests
+python-dotenv
+
+# models/ (see also requirements_models.txt for torch)
+cornac>=2.0
+
+# app/
+streamlit>=1.30
+
+# tests
+pytest

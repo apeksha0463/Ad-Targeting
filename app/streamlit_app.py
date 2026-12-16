@@ -1,0 +1,437 @@
+"""Ad Targeting Capstone Project: Streamlit app (lightweight: streamlit, pandas, pyarrow, numpy).
+
+    streamlit run app/streamlit_app.py
+
+3-stage serving funnel for 150 real TaobaoAd_x1 test users (ui_data/):
+  Stage 1  candidate pool per user: OpenSearch BM25 + vector (RRF) + Neptune graph
+           (precomputed offline by retrieval/stage1.py; live queries in "Live retrieval")
+  Stage 2  LightGBM LambdaRank ranker run live per request (ui_data/ltr_serving.txt),
+           blended with the Stage-1 order: alpha * ranker + (1 - alpha) * Stage-1 (min-max)
+  Stage 3  IPS, novelty, MMR, advertiser caps + one Thompson-sampling exploration slot
+Every slate is timed per stage and logged to logs/telemetry.jsonl (pseudonymised);
+feedback goes to logs/feedback.jsonl. Day 10 UI rules: 5-7 cards, one-line reason,
+details on demand, evaluator mode, non-personalised mode, clear-history control.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from reranking.bandit import ThompsonSlot, explorable  # noqa: E402
+from reranking.bias_audit import TAU  # noqa: E402
+from reranking.contract import CONTRACT_VERSION  # noqa: E402
+from reranking.explain import log_event, reasons  # noqa: E402
+from reranking.policies import Policy, rerank_frame, similarity_matrix  # noqa: E402
+from reranking.reranker import load_propensities  # noqa: E402
+
+UI_DATA = ROOT / "ui_data"
+LOG_DIR = Path(os.environ.get("AD_APP_LOG_DIR", ROOT / "logs"))
+SALT = os.environ.get("AD_APP_LOG_SALT", "capstone-team1")      # set a private salt on EC2
+PRESETS = {
+    "Model order": Policy("model_order"),
+    "Diverse (MMR)": Policy("mmr", lam=0.5),
+    "Fair to advertisers": Policy("cap", cap=1),
+    "Debias exposure (IPS)": Policy("ips", beta=0.5),
+    "Balanced": Policy("balanced", beta=0.25, gamma=0.1, lam=0.7, cap=2),
+}
+
+
+# ------------------------------------------------------------------ cached data
+@st.cache_data(ttl=3600, max_entries=4, show_spinner="Loading ad catalog...")
+def load_catalog(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
+    """Every candidate ad of the sample users, with train exposure and propensity."""
+    c = pd.read_parquet(Path(data_dir) / "ui_candidates.parquet")
+    cat = c.drop_duplicates("adgroup_id")[["adgroup_id", "ad_text", "cate_id", "brand", "customer",
+                                          "price", "price_tier", "train_impressions",
+                                          "train_clicks", "in_train"]].copy()
+    props, default = load_propensities()
+    cat["propensity"] = cat.adgroup_id.map(props).fillna(default)
+    return cat.reset_index(drop=True)
+
+
+@st.cache_data(ttl=3600, max_entries=4)
+def load_candidates(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
+    return pd.read_parquet(Path(data_dir) / "ui_candidates.parquet")
+
+
+@st.cache_data(ttl=3600, max_entries=4)
+def load_users(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
+    rows = pd.read_parquet(Path(data_dir) / "ui_test_subset.parquet",
+                           columns=["userid", "event_idx", "age_level", "final_gender_code",
+                                    "hist_len", "cate_his", "brand_his", "user_in_train"])
+    return rows.sort_values("event_idx").drop_duplicates("userid").set_index("userid")
+
+
+@st.cache_data(ttl=3600)
+def exposure_totals(data_dir: str = str(UI_DATA)):
+    exp = pd.read_parquet(Path(data_dir) / "ad_exposure.parquet")
+    tot = float(exp.train_impressions.sum())
+    return float(exp.train_clicks.sum() / tot), tot, int(len(exp))
+
+
+# --------------------------------------------------------- cached resources
+@st.cache_resource
+def serving_config():
+    p = UI_DATA / "serving_config.json"
+    return json.loads(p.read_text()) if p.exists() else {
+        "model_version": "unknown", "warm_model": "warm", "alpha_warm": 0.5, "alpha_cold": 0.5}
+
+
+@st.cache_resource
+def serving_model():
+    """Stage-2 LightGBM ranker (ui_data/ltr_serving.txt), loaded once for all sessions.
+    Returns None if lightgbm is not installed: the app then uses the exported scores."""
+    try:
+        import lightgbm as lgb
+        return lgb.Booster(model_file=str(UI_DATA / "ltr_serving.txt"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@st.cache_resource
+def bandit_prior():
+    """Shared, read-only Thompson priors (session feedback is layered on top)."""
+    exp = pd.read_parquet(UI_DATA / "ad_exposure.parquet")
+    return ThompsonSlot.from_exposure(exp), set(exp.adgroup_id.astype(int))
+
+
+def user_hash(userid) -> str:
+    return hashlib.sha256(f"{SALT}:{userid}".encode()).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------- pipeline
+def _minmax(x: pd.Series) -> pd.Series:
+    span = x.max() - x.min()
+    return (x - x.min()) / span if span > 0 else pd.Series(0.5, index=x.index)
+
+
+def recommend(user, k, policy, alpha_w, alpha_c, personalised, explore, seed):
+    """One request through the 3-stage funnel. Returns (slate DataFrame, timings, meta)."""
+    # one-off loads (cached after the first call) stay outside the timed serving path
+    cat = load_catalog()
+    load_candidates(), load_users(), serving_model(), bandit_prior(), load_propensities()
+    t = {}
+    t0 = time.perf_counter()
+    if personalised:
+        pool = load_candidates().query("userid == @user").drop(
+            columns=["ad_text", "cate_id", "brand", "customer", "price", "price_tier",
+                     "train_impressions", "train_clicks", "in_train"])
+        pool = pool.merge(cat, on="adgroup_id", how="left")
+        urow = load_users().loc[user]
+        pool["cate_his"] = [urow.cate_his] * len(pool)
+        pool["brand_his"] = [urow.brand_his] * len(pool)
+        pool["hist_len"] = urow.hist_len
+    else:                               # non-personalised mode: popular ads, no profile used
+        g_ctr = exposure_totals()[0]
+        pool = cat.assign(pop=(cat.train_clicks + 20 * g_ctr) / (cat.train_impressions + 20))
+        pool = pool.nlargest(100, "pop").assign(userid=user, stage1_score=lambda d: d["pop"],
+                                                 model_score=lambda d: d["pop"], is_warm=True,
+                                                 label=0, kg_path="", in_graph_cf=False,
+                                                 in_graph_cold=False)
+    t["stage1_ms"] = (time.perf_counter() - t0) * 1000
+
+    t1 = time.perf_counter()
+    booster = serving_model()
+    if personalised and booster is not None:      # live Stage-2 inference (LightGBM LambdaRank)
+        from models.ltr import build_features
+        X, _ = build_features(pool, [], serving_config().get("global_ctr", 0.05))
+        pool["model_score"] = booster.predict(X)
+    s1, model = _minmax(pool.stage1_score), _minmax(pool.model_score)
+    pool["alpha_eff"] = np.where(pool.is_warm, alpha_w, alpha_c)
+    pool["score"] = pool.alpha_eff * model + (1 - pool.alpha_eff) * s1
+    t["stage2_ms"] = (time.perf_counter() - t1) * 1000
+
+    t2 = time.perf_counter()
+    _, total, n_ads = exposure_totals()
+    top = rerank_frame(pool, policy, k, total, n_ads)
+    explored = None
+    if explore and personalised:
+        prior, train_ads = bandit_prior()
+        b = ThompsonSlot(global_ctr=prior.global_ctr, slot=min(4, k),
+                         clicks={**prior.clicks, **st.session_state.get("bandit_clicks", {})},
+                         skips={**prior.skips, **st.session_state.get("bandit_skips", {})})
+        props, _ = load_propensities()
+        order, explored = b.apply(top.adgroup_id.tolist(), pool.sort_values("score", ascending=False)
+                                  .adgroup_id.tolist(), explorable(props, train_ads), seed=seed)
+        if explored is not None:
+            row = pool[pool.adgroup_id == explored].assign(rel=np.nan, novelty=np.nan, final=np.nan)
+            top = (pd.concat([top, row]).drop_duplicates("adgroup_id")
+                   .set_index("adgroup_id").loc[order].reset_index())
+    t["stage3_ms"] = (time.perf_counter() - t2) * 1000
+    t["total_ms"] = sum(t.values())
+    base_rank = {a: i + 1 for i, a in enumerate(pool.sort_values("score", ascending=False).adgroup_id)}
+    return top, t, {"explored": explored, "base_rank": base_rank, "pool_size": len(pool)}
+
+
+def slate_health(top):
+    n = len(top)
+    sim = similarity_matrix(top) if n > 1 else np.ones((1, 1))
+    ild = 1 - (sim.sum() - n) / (n * (n - 1)) if n > 1 else 0.0
+    return ild, top.cate_id.nunique(), int((~top.in_train.astype(bool)).sum())
+
+
+# ---------------------------------------------------------------------- UI
+def sidebar(users):
+    cfg = serving_config()
+    with st.sidebar:
+        persona = st.radio("Persona", ["Existing user", "New user (cold start)"], key="persona",
+                           help="New users have browsing history but no ad impressions in training.")
+        pool = users[users.user_in_train] if persona == "Existing user" else users[~users.user_in_train]
+        user = st.selectbox("User", pool.index.tolist(), key=f"user_{persona}")
+        k = st.slider("Ads to show", 5, 10, 7, key="k")
+        personalised = st.toggle("Personalised ranking", value=True, key="personalised",
+                                 help="Off = popular ads only, no profile used (DSA Art. 38 / GDPR Art. 21).")
+        explore = st.toggle("Exploration slot (Thompson sampling, slot 4)", value=True, key="explore")
+        preset = st.radio("Reranking", list(PRESETS), key="preset")
+        p = PRESETS[preset]
+        with st.expander("Fine-tune"):
+            a_w = st.slider("Stage-2 weight, existing users (1 = ranker only, 0 = Stage-1 order)",
+                            0.0, 1.0, float(cfg["alpha_warm"]), 0.05, key="a_w")
+            a_c = st.slider("Stage-2 weight, new users / new ads", 0.0, 1.0,
+                            float(cfg["alpha_cold"]), 0.05, key="a_c")
+            beta = st.slider("IPS strength", 0.0, 1.0, p.beta, 0.05, key=f"b_{preset}")
+            gamma = st.slider("Novelty weight", 0.0, 1.0, p.gamma, 0.05, key=f"g_{preset}")
+            lam = st.slider("MMR relevance weight (1 = off)", 0.0, 1.0, p.lam, 0.05, key=f"l_{preset}")
+            cap = st.slider("Max ads per advertiser (0 = off)", 0, 5, p.cap, key=f"c_{preset}")
+        evaluator = st.toggle("Evaluator mode (scores and timings)", value=False, key="evaluator")
+        if st.button("Clear my session history", key="clear"):
+            for key in ("feedback_given", "bandit_clicks", "bandit_skips", "last_impression"):
+                st.session_state.pop(key, None)
+            st.success("Session history cleared.")
+    return user, k, Policy(preset, beta, gamma, lam, cap), a_w, a_c, personalised, explore, evaluator
+
+
+def recommend_tab(users, user, k, policy, a_w, a_c, personalised, explore, evaluator):
+    cfg = serving_config()
+    urow = users.loc[user]
+    is_new = not bool(urow.user_in_train)
+    seed = int(st.session_state.setdefault("seed", np.random.default_rng().integers(1 << 30)))
+    top, t, meta = recommend(user, k, policy, a_w, a_c, personalised, explore, seed)
+
+    key = (int(user), policy, k, a_w, a_c, personalised, explore)
+    if st.session_state.get("last_key") != key:
+        imp = uuid.uuid4().hex
+        log_event(LOG_DIR, "telemetry", {
+            "impression_id": imp, "user_hash": user_hash(user), "persona": "new" if is_new else "existing",
+            "personalised": personalised, "model_version": cfg["model_version"],
+            "policy": policy.__dict__, "k": k, "shown": [int(a) for a in top.adgroup_id],
+            "ranks": list(range(1, len(top) + 1)), "is_warm": [bool(x) for x in top.is_warm],
+            "alpha_eff": [float(x) for x in top.alpha_eff], "explored": meta["explored"],
+            "latency_ms": {k_: round(v, 2) for k_, v in t.items()}, "degraded": False})
+        st.session_state.update(last_key=key, last_impression=imp)
+
+    if is_new:
+        st.info("New user: no ad history yet, so these ads are matched to your browsing interests "
+                "and to what similar users clicked.")
+    st.caption("AI-ranked: ordered by a model that uses your browsing categories and brands. "
+               "Turn off 'Personalised ranking' in the sidebar for a non-personalised list.")
+    ild, n_cat, n_new = slate_health(top)
+    m = st.columns(4)
+    m[0].metric("Variety (ILD)", f"{ild:.2f}")
+    m[1].metric("Categories", n_cat)
+    m[2].metric("New ads shown", n_new)
+    m[3].metric("Response time", f"{t['total_ms']:.0f} ms")
+
+    g_ctr = exposure_totals()[0]
+    hist_c, hist_b = list(urow.cate_his), list(urow.brand_his)
+    for i, r in enumerate(top.itertuples()):
+        with st.container(border=True):
+            left, right = st.columns([5, 2])
+            badges = []
+            if not bool(r.in_train):
+                badges.append(":green[New ad]")
+            if r.adgroup_id == meta["explored"]:
+                badges.append(":orange[Exploring]")
+            if getattr(r, "in_graph_cf", False):
+                badges.append(":blue[Similar users]")
+            left.markdown(f"**{i + 1}. Ad {r.adgroup_id}** {' '.join(badges)}  \n{r.ad_text}")
+            why = reasons(r._asdict(), meta["base_rank"].get(r.adgroup_id, i + 1), i + 1,
+                          hist_c, hist_b, g_ctr)
+            if r.adgroup_id == meta["explored"]:
+                why.insert(0, "Shown to learn whether new or rarely shown ads like this work for you")
+            left.caption(why[0] if why else "Popular with similar users")
+            with left.expander("Why this ad?"):
+                for w in why:
+                    st.write("• " + w)
+                if getattr(r, "kg_path", ""):
+                    st.write("• Graph path: " + r.kg_path.replace("T1_U_", "you → ").replace(
+                        "T1_E_IMP_", "impression ").replace("T1_A_", "ad ").replace("T1_C_", "category "))
+            fb = None
+            if right.button("Relevant", key=f"up_{user}_{r.adgroup_id}"):
+                fb = 1
+            if right.button("Not relevant", key=f"down_{user}_{r.adgroup_id}"):
+                fb = -1
+            if fb is not None:
+                bucket = "bandit_clicks" if fb > 0 else "bandit_skips"
+                d = st.session_state.setdefault(bucket, {})
+                d[int(r.adgroup_id)] = d.get(int(r.adgroup_id), 0) + 1
+                log_event(LOG_DIR, "feedback", {"impression_id": st.session_state.get("last_impression"),
+                                                "user_hash": user_hash(user), "adgroup_id": int(r.adgroup_id),
+                                                "rank": i + 1, "feedback": fb, "policy": policy.name})
+                right.success("Thanks, saved")
+
+    if evaluator:
+        st.markdown("**Evaluator mode**")
+        st.write({k_: f"{v:.2f} ms" for k_, v in t.items()} | {
+            "model_version": cfg["model_version"], "pool_size": meta["pool_size"]})
+        cols = [c for c in ["adgroup_id", "score", "alpha_eff", "is_warm", "stage1_score", "model_score",
+                            "propensity", "novelty", "label"] if c in top.columns]
+        st.dataframe(top[cols].rename(columns={"label": "clicked_in_test_log"}),
+                     width="stretch", hide_index=True)
+
+
+@st.cache_data(ttl=60, show_spinner="Checking OpenSearch and Neptune...")
+def service_status(index, settings_fingerprint):
+    from retrieval import live
+    return live.opensearch_status(index), live.neptune_status()
+
+
+def _status_line(st_obj, s):
+    extra = {"OpenSearch": f"{s.get('docs', 0):,} docs in '{s.get('index')}'",
+             "Neptune": f"{s.get('vertices', 0):,} vertices, {s.get('cold_ads', 0):,} cold-start ads"}
+    if s["ok"]:
+        st_obj.success(f"{s['service']} ({s['mode']} mode): connected · {extra[s['service']]}")
+    else:
+        st_obj.warning(f"{s['service']} ({s['mode']} mode): {s['detail']}")
+
+
+def live_tab(users, user):
+    try:
+        from retrieval import live, settings
+    except ImportError as e:
+        st.info(f"Live retrieval needs opensearch-py and gremlinpython ({e}).")
+        return
+    st.markdown("Stage 1 candidate generation. Connection settings come from `.env` "
+                "(`OPENSEARCH_MODE` / `NEPTUNE_MODE` = `local` or `aws`; see `.env.example`).")
+    index = st.text_input("OpenSearch index", settings.opensearch_index(), key="os_index")
+    if st.button("Recheck connections (re-reads .env)", key="recheck"):
+        settings.reload_env()
+        service_status.clear()
+    os_s, nep_s = service_status(index, settings.fingerprint())
+    _status_line(st, os_s)
+    _status_line(st, nep_s)
+
+    last = users.loc[user]
+    st.subheader(f"OpenSearch candidates for user {user}")
+    if os_s["ok"]:
+        try:
+            res = live.user_candidates(list(last.cate_his), list(last.brand_his), index=index, k=10)
+            st.caption(f"Query from history: \"{res['query_text']}\" · BM25 + k-NN in {res['took_ms']} ms"
+                       + ("" if res["has_vector"] else " · no vector (no history categories in index)"))
+            cols = st.columns(3)
+            for col, m, title in zip(cols, ("bm25", "knn", "rrf"), ("BM25", "Vector (k-NN)", "Hybrid (RRF)")):
+                col.markdown(f"**{title}**")
+                col.dataframe(pd.DataFrame(res[m]), width="stretch", hide_index=True)
+            q = st.text_input("Free-text BM25 search", "premium product category 6261", key="bm25_q")
+            if q:
+                r = live.text_search(q, index=index, k=10)
+                st.caption(f"{r['total']:,} matches in {r['took_ms']} ms")
+                st.dataframe(pd.DataFrame(r["hits"]), width="stretch", hide_index=True)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"OpenSearch query failed: {e}")
+    else:
+        st.info("Connect OpenSearch to see BM25 / vector / RRF candidates.")
+
+    st.subheader(f"Neptune graph candidates for user {user}")
+    if nep_s["ok"]:
+        try:
+            g = live.graph_candidates(int(user), k=10)
+            if all(v["rows"].empty for v in g.values()):
+                st.info(f"User {user} is not in the graph (it holds training users only).")
+            names = {"peers": "2-hop lookalike users", "cf": "3-hop collaborative ads",
+                     "cold": "Cold-start ads via category"}
+            for key, title in names.items():
+                st.markdown(f"**{title}** · {g[key]['ms']} ms")
+                st.dataframe(g[key]["rows"], width="stretch", hide_index=True)
+                with st.expander("Gremlin query"):
+                    st.code(g[key]["gremlin"] or "(user not in graph)", language="groovy")
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Neptune query failed: {e}")
+    else:
+        st.info("Connect Neptune to see graph candidates.")
+
+
+def audit_tab():
+    p = ROOT / "reranking" / "bias_audit.md"
+    st.markdown(p.read_text() if p.exists() else "Run `python -m reranking.bias_audit`.")
+
+
+def tradeoff_tab():
+    p = ROOT / "reranking" / "tradeoff.csv"
+    if not p.exists():
+        st.info("Run `python -m reranking.tradeoff` to fill this tab.")
+        return
+    t = pd.read_csv(p)
+    st.markdown("Accuracy vs. diversity of each policy on the real test subset "
+                "(users with more than 10 candidate ads).")
+    st.scatter_chart(t, x="ILD", y="NDCG@10", color="policy")
+    st.dataframe(t, width="stretch", hide_index=True)
+
+
+def results_tab():
+    """Offline evaluation tables for the defense (from reports/)."""
+    for title, p in (("Stage 1 retrieval (test)", ROOT / "reports" / "stage1_test.json"),
+                     ("Stage 2 ranking (test)", ROOT / "reports" / "stage2_results.md")):
+        st.subheader(title)
+        if not p.exists():
+            st.info(f"Run the pipeline to create {p.name}.")
+        elif p.suffix == ".md":
+            st.markdown(p.read_text())
+        else:
+            r = json.loads(p.read_text())
+            st.dataframe(pd.DataFrame({"Recall@100": r["recall@100"]}), width="stretch")
+            st.dataframe(pd.DataFrame(r["latency_ms"]).T, width="stretch")
+
+
+def logs_tab():
+    for name in ("telemetry", "feedback"):
+        p = LOG_DIR / f"{name}.jsonl"
+        n = sum(1 for _ in open(p)) if p.exists() else 0
+        st.metric(f"{name.title()} events logged", n)
+        if n:
+            st.dataframe(pd.read_json(p, lines=True).tail(20), width="stretch", hide_index=True)
+    st.caption(f"Log folder: {LOG_DIR}")
+
+
+def main():
+    st.set_page_config(page_title="Ad Targeting Capstone Project", layout="wide")
+    st.title("Ad Targeting Capstone Project")
+    st.caption(f"150 real test users from TaobaoAd_x1 · model {serving_config()['model_version']} "
+               f"· reranking contract v{CONTRACT_VERSION}")
+    users = load_users()
+    catalog = load_catalog()
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Ads in catalog", f"{len(catalog):,}")
+    c2.metric("Cold ads (not in train)", f"{int((~catalog.in_train.astype(bool)).sum()):,}")
+    c3.metric("Test users", f"{len(users):,}")
+
+    user, k, policy, a_w, a_c, personalised, explore, evaluator = sidebar(users)
+    tabs = st.tabs(["Recommendations", "Live retrieval", "Results", "Bias audit", "Trade-offs", "Logs"])
+    with tabs[0]:
+        recommend_tab(users, user, k, policy, a_w, a_c, personalised, explore, evaluator)
+    with tabs[1]:
+        live_tab(users, user)
+    with tabs[2]:
+        results_tab()
+    with tabs[3]:
+        audit_tab()
+    with tabs[4]:
+        tradeoff_tab()
+    with tabs[5]:
+        logs_tab()
+
+
+main()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Ad Targeting Streamlit app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__APP_USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=-__APP_DIR__/.env
+Environment=AD_APP_LOG_DIR=__APP_DIR__/logs
+ExecStart=__APP_DIR__/.venv/bin/streamlit run app/streamlit_app.py --server.port __PORT__ --server.address 0.0.0.0 --server.headless true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

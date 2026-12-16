@@ -1,0 +1,31 @@
+# data and model outputs (rebuilt by scripts)
+data/
+predictions/
+
+# secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+.aws/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# streamlit local secrets
+.streamlit/secrets.toml
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# app logs (exposure / feedback)
+logs/
