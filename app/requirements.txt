@@ -2,6 +2,7 @@ streamlit>=1.30
 pandas
 pyarrow
 numpy
+lightgbm>=4.0           # Stage-2 ranker (~3 MB wheel)
 # live retrieval tab (optional; the app runs without them)
 opensearch-py>=2.4
 gremlinpython>=3.7,<3.8

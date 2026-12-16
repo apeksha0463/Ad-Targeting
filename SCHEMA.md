@@ -76,17 +76,19 @@ brand, price_tier`), `price` float, `ad_text` text (BM25, k1 1.2, b 0.75),
 
 ## 5. Neptune graph (`retrieval/neptune_export.py`, train only)
 
-Gremlin bulk-load CSVs in `data/neptune/`:
+Gremlin bulk-load CSVs in `data/neptune/`. Day 11 shared-cluster rule: every `~id` is prefixed `T1_<ENTITY>_<ID>`
+(edges `T1_E_<TYPE>_<n>`), every vertex has `team:String = team1`, and drops are scoped to that team
+(`neptune_loader.drop_team`); never `g.V().drop()`. Bulk-load CSVs are staged under `s3://<bucket>/team1/`.
 
 | file | ~label | ~id | properties |
 |---|---|---|---|
-| vertices_user.csv | user | `user:<userid>` | age_level, final_gender_code, cms_segid, cms_group_id, pvalue_level, shopping_level, occupation, new_user_class_level (Int) |
-| vertices_ad.csv | ad | `ad:<adgroup_id>` | price (Double), campaign_id (Int), is_cold_start (Bool: true = ad never seen in train, metadata edges only) |
-| vertices_category.csv | category | `category:<cate_id>` | |
-| vertices_brand.csv | brand | `brand:<brand>` (brand 0 skipped) | |
-| vertices_advertiser.csv | advertiser | `advertiser:<customer>` | |
-| edges_impressed.csv | impressed | `impressed:<n>` user -> ad | impressions (Int), clicks (Int); **train only**, never to a cold ad |
-| edges_in_category.csv | in_category | ad -> category | |
+| vertices_user.csv | user | `T1_U_<userid>` | age_level, final_gender_code, cms_segid, cms_group_id, pvalue_level, shopping_level, occupation, new_user_class_level (Int) |
+| vertices_ad.csv | ad | `T1_A_<adgroup_id>` | price (Double), campaign_id (Int), is_cold_start (Bool: true = ad never seen in train, metadata edges only) |
+| vertices_category.csv | category | `T1_C_<cate_id>` | |
+| vertices_brand.csv | brand | `T1_B_<brand>` (brand 0 skipped) | |
+| vertices_advertiser.csv | advertiser | `T1_ADV_<customer>` | |
+| edges_impressed.csv | impressed | `T1_E_IMP_<n>` user -> ad | impressions (Int), clicks (Int); **train only**, never to a cold ad |
+| edges_in_category.csv | in_category (train ads) / new_in_category (cold ads) | `T1_E_CAT_<n>` ad -> category | separate label for cold ads keeps the cold-start walk off hub categories |
 | edges_has_brand.csv | has_brand | ad -> brand | |
 | edges_by_advertiser.csv | by_advertiser | ad -> advertiser | |
 
@@ -104,7 +106,33 @@ Frozen contract `reranking/contract.py` / `contract_v1.json` (v1.0.0):
 `RerankRequest(userid, candidates, k, pid)` ->
 `RerankResponse(userid, items: RankedAd(adgroup_id, rank, base_score, propensity, final_score), reranker, contract_version)`.
 
-## 7. Model outputs
+## 7. Stage 1 / Stage 2 outputs
 
-- `predictions/<variant>__seed<N>.csv`: `row_id,score`
-- `reports/day11_mostpop_val.json`: Cornac MostPop val metrics (Recall@10, NDCG@10, Precision@10, AUC)
+`data/stage1/<split>_candidates.parquet` (`retrieval/stage1.py`): one row per (user, candidate ad):
+`userid, adgroup_id, pool_rank, rrf_score, in_rrf, in_graph_cf, in_graph_cold, bm25_rank, knn_rank,
+label` (label = clicked in that split; evaluation only, never a feature).
+
+`data/stage2/models.pkl` (fitted base rankers), `data/stage2/ltr.pkl` (LightGBM stackers),
+`data/stage2/test_ranked.parquet` (final top 10 per test user).
+
+Reports: `reports/stage1_<split>.json`, `reports/stage2_results.{json,md}`,
+`reports/stage3_results.{json,md}`, `reports/model_results.{csv,md}` (3-seed, logged impressions),
+`reports/day11_mostpop_val.json`, `predictions/<variant>__seed<N>.csv` (`row_id,score`, git-ignored).
+
+## 8. App serving data (`ui_data/`, committed; built by `models/serve_export.py`)
+
+| file | content |
+|---|---|
+| `ui_test_subset.parquet` | 150 test users' day-8 rows (30 columns of section 2) |
+| `ad_exposure.parquet/.csv` | per ad: train_impressions, train_clicks (train only) |
+| `ui_candidates.parquet` | each user's Stage-1 pool: Stage-1 features, `model_score`, `is_warm`, `user_in_train`, `kg_path` (Gremlin `.path()`), ad metadata |
+| `ltr_serving.txt` | LightGBM Stage-2 serving model (features only, no base rankers) |
+| `serving_config.json` | model_version, serving model, global CTR, α defaults, offline latency |
+
+## 9. App logs (`logs/`, git-ignored; folder set by `AD_APP_LOG_DIR`)
+
+- `telemetry.jsonl`: one line per slate shown: `ts, impression_id, user_hash (salted SHA-256),
+  persona, personalised, model_version, policy, k, shown[], ranks[], is_warm[], alpha_eff[],
+  explored, latency_ms {stage1_ms, stage2_ms, stage3_ms, total_ms}, degraded`
+- `feedback.jsonl`: one line per button press: `ts, impression_id, user_hash, adgroup_id, rank,
+  feedback (+1 / -1), policy`

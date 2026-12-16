@@ -245,11 +245,11 @@ def train_fm(
         valid_scores = runner_view.predict(valid_df)
         metrics = common.evaluate_predictions(valid_df, valid_scores, seed=seed)
         LOGGER.info(
-            "FM epoch %02d | train_bce=%.4f | valid AUC=%.4f GAUC=%.4f LogLoss=%.4f",
+            "FM epoch %02d | train_bce=%.4f | valid AUC=%.4f NDCG@10=%.4f LogLoss=%.4f",
             epoch,
             total_loss / max(total_rows, 1),
             metrics["AUC"],
-            metrics["GAUC"],
+            metrics["NDCG@10"],
             metrics["LogLoss"],
         )
 

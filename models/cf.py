@@ -11,7 +11,7 @@ import cornac
 import numpy as np
 import pandas as pd
 from cornac.exception import ScoreException
-from cornac.models import ItemKNN, SVD, UserKNN
+from cornac.models import BPR, ItemKNN, SVD, UserKNN
 
 from data_pipeline import config as dp_config
 from models import common
@@ -45,6 +45,14 @@ class CornacCFModel:
         uids = df["userid"].map(self.uid_map).to_numpy()
         iids = df["adgroup_id"].map(self.iid_map).to_numpy()
         both_known = (~np.isnan(uids)) & (~np.isnan(iids))
+
+        if isinstance(self.model, BPR):
+            ui = uids[both_known].astype(np.int64)
+            ii = iids[both_known].astype(np.int64)
+            preds = (np.sum(self.model.u_factors[ui] * self.model.i_factors[ii], axis=1)
+                     + self.model.i_biases[ii])
+            scores[both_known] = np.where(np.isfinite(preds), preds, self.default_score)
+            return scores
 
         if isinstance(self.model, SVD):
             ui = uids[both_known].astype(np.int64)
@@ -160,7 +168,7 @@ def fit_itemknn(
     for k in k_candidates:
         wrapper = _fit_one(k)
         metrics = common.evaluate_predictions(valid_df, wrapper.predict(valid_df), seed=seed)
-        LOGGER.info("ItemKNN k=%d | valid AUC=%.4f GAUC=%.4f", k, metrics["AUC"], metrics["GAUC"])
+        LOGGER.info("ItemKNN k=%d | valid AUC=%.4f NDCG@10=%.4f", k, metrics["AUC"], metrics["NDCG@10"])
         if metrics["AUC"] > best_auc:
             best_auc = metrics["AUC"]
             best_wrapper = wrapper
@@ -218,7 +226,7 @@ def fit_userknn(
     for k in k_candidates:
         wrapper = _fit_one(k)
         metrics = common.evaluate_predictions(valid_df, wrapper.predict(valid_df), seed=seed)
-        LOGGER.info("UserKNN k=%d | valid AUC=%.4f GAUC=%.4f", k, metrics["AUC"], metrics["GAUC"])
+        LOGGER.info("UserKNN k=%d | valid AUC=%.4f NDCG@10=%.4f", k, metrics["AUC"], metrics["NDCG@10"])
         if metrics["AUC"] > best_auc:
             best_auc = metrics["AUC"]
             best_wrapper = wrapper
@@ -282,17 +290,59 @@ def fit_svd(
         wrapper = _fit_one(k, reg)
         metrics = common.evaluate_predictions(valid_df, wrapper.predict(valid_df), seed=seed)
         LOGGER.info(
-            "SVD k=%d reg=%.3f | valid AUC=%.4f GAUC=%.4f",
+            "SVD k=%d reg=%.3f | valid AUC=%.4f NDCG@10=%.4f",
             k,
             reg,
             metrics["AUC"],
-            metrics["GAUC"],
+            metrics["NDCG@10"],
         )
         if metrics["AUC"] > best_auc:
             best_auc = metrics["AUC"]
             best_wrapper = wrapper
     assert best_wrapper is not None
     return best_wrapper
+
+
+def fit_bpr(
+    train_df: pd.DataFrame,
+    valid_df: pd.DataFrame | None = None,
+    seed: int = dp_config.SEED,
+    k_candidates: Sequence[int] = (32, 64),
+    reg_candidates: Sequence[float] = (0.001, 0.01),
+    max_iter: int = 200,
+) -> CornacCFModel:
+    """Cornac BPR (implicit pairwise ranking, Day 6): positives = clicked (user, ad) pairs.
+
+    Day 6 guidance: for click logs, BPR/WMF optimize Top-K ranking directly, unlike
+    rating-reconstruction SVD. Tuned on validation NDCG@10 (never on test).
+    Users/ads without a training click fall back to a score below every known pair.
+    """
+    common.assert_no_target_leakage(CF_FEATURES)
+    pos = train_df.loc[train_df["clk"] == 1, ["userid", "adgroup_id"]].drop_duplicates()
+    uir = list(zip(pos["userid"].to_numpy(), pos["adgroup_id"].to_numpy(), np.ones(len(pos))))
+    ds = cornac.data.Dataset.from_uir(uir, seed=seed)
+    LOGGER.info("BPR on %d clicked pairs: %d users, %d ads", len(pos), ds.num_users, ds.num_items)
+
+    def _fit_one(k: int, reg: float) -> CornacCFModel:
+        model = BPR(k=k, max_iter=max_iter, learning_rate=0.01, lambda_reg=reg,
+                    seed=seed, verbose=False)
+        model.fit(ds)
+        return CornacCFModel(
+            variant="bpr", model=model, uid_map=dict(ds.uid_map), iid_map=dict(ds.iid_map),
+            default_score=-1e3, min_user_impr=1, min_item_impr=1, max_user_impr=None,
+            n_train_users=ds.num_users, n_train_items=ds.num_items, n_train_interactions=len(pos))
+
+    configs = [(k, reg) for k in k_candidates for reg in reg_candidates]
+    if valid_df is None or len(configs) == 1:
+        return _fit_one(*configs[0])
+    best, best_ndcg = None, -1.0
+    for k, reg in configs:
+        w = _fit_one(k, reg)
+        m = common.evaluate_predictions(valid_df, w.predict(valid_df), seed=seed)
+        LOGGER.info("BPR k=%d reg=%.3f | valid NDCG@10=%.4f AUC=%.4f", k, reg, m["NDCG@10"], m["AUC"])
+        if m["NDCG@10"] > best_ndcg:
+            best, best_ndcg = w, m["NDCG@10"]
+    return best
 
 
 def run_cf(seed: int = dp_config.SEED, save_ckpt: bool = True) -> dict[str, dict[str, float]]:

@@ -34,7 +34,6 @@ def build_table(test, pred_dir, baseline):
                       + (f" ± {std.at[v, col]:.4f}" if n[v] > 1 else "")
                       for v in mean.index]
     table["ΔAUC"] = (mean.AUC - mean.AUC[baseline]).map("{:+.4f}".format)
-    table["ΔGAUC"] = (mean.GAUC - mean.GAUC[baseline]).map("{:+.4f}".format)
     order = [baseline] + [v for v in table.index if v != baseline]
     return table.loc[order].reset_index()
 
@@ -47,9 +46,9 @@ def to_markdown(table):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--test", default="data/processed/test.parquet")
+    ap.add_argument("--test", default="data/day11/test.parquet")
     ap.add_argument("--pred-dir", default="predictions")
-    ap.add_argument("--baseline", default="full", help="variant the deltas compare against")
+    ap.add_argument("--baseline", default="mostpop", help="variant the deltas compare against")
     ap.add_argument("--out", default="evaluation/results")
     a = ap.parse_args()
     test = pd.read_parquet(a.test, columns=["row_id", "userid", "clk"])

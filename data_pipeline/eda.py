@@ -102,13 +102,14 @@ def profile_chart(r, d, cols, name, caption):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", default="data/processed")
+    ap.add_argument("--data-dir", default="data/day11")
     ap.add_argument("--out", default="reports/eda")
     ap.add_argument("--hist-sample", type=int, default=200_000,
                     help="rows used for history statistics (speed)")
     a = ap.parse_args()
     data = Path(a.data_dir)
-    splits = {s: pd.read_parquet(data / f"{s}.parquet") for s in ("train", "valid", "test")}
+    names = ("train", "valid" if (data / "valid.parquet").exists() else "val", "test")
+    splits = {s: pd.read_parquet(data / f"{s}.parquet") for s in names}
     d = splits["train"]
     r = Report(a.out)
     r.h("Exploratory data analysis", 1)
@@ -128,10 +129,12 @@ def main():
     if sf.exists():
         import json
         st = json.loads(sf.read_text())
-        samp = f"a random {st['fraction'] * 100:g}% of users (seed {st['seed']})"
+        smp = st.get("sampling", st)
+        frac = smp.get("user_fraction", smp.get("fraction"))
+        samp = f"a random {frac * 100:g}% of users (seed {smp['seed']})"
     else:
         samp = "a random sample of users"
-    r.p(f"The processed files have {d.shape[1]} columns: 21 original columns plus 6 added by "
+    r.p(f"The processed files have {d.shape[1]} columns: 21 original columns plus {d.shape[1] - 21} added by "
         f"our pipeline. The sample keeps all rows of {samp}. "
         "Train and validation come from days 1-7 and test is day 8.")
 
@@ -176,7 +179,8 @@ def main():
     r.h("4. Target: clicks")
     r.p(f"Only {d.clk.mean() * 100:.2f}% of impressions are clicked, so the classes are "
         "heavily imbalanced. A model that never predicts a click is "
-        f"{(1 - d.clk.mean()) * 100:.1f}% accurate, which is why we report AUC and GAUC.")
+        f"{(1 - d.clk.mean()) * 100:.1f}% accurate, which is why we report AUC and ranking "
+        "metrics (NDCG@10, HitRate@10, MRR) instead of accuracy.")
     fig, ax = plt.subplots(figsize=(4, 3.2))
     vc = d.clk.value_counts().sort_index()
     ax.bar(["no click", "click"], vc.values, color=["#9aa5b1", "#e45756"])
@@ -285,8 +289,8 @@ def main():
     r.p("The source logs have a Unix timestamp for every impression (for example 1494032110 = "
         "2017-05-06 08:55:10 Beijing time), covering 2017-05-06 to 2017-05-13. The TaobaoAd_x1 "
         "file does not include that column. The only time information is the split: days 1-7 "
-        "are train and validation, day 8 is test. Validation is a random 10% of days 1-7, "
-        "not a later time block.")
+        "are train and validation, day 8 is test. Validation is the LAST 10% of days 1-7 in "
+        "file order (event_idx), so train.max < val.min < test.min.")
     drift = pd.DataFrame({"split": list(splits), "click rate": [
         f"{s.clk.mean() * 100:.2f}%" for s in splits.values()], "mean history length": [
         f"{s.hist_len.mean():.1f}" for s in splits.values()]})

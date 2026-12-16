@@ -1,47 +1,68 @@
-# Ad-Targeting
+# Ad Targeting Capstone Project
 
-## Data and evaluation setup
+Sprint 6 Recommender Systems capstone (Team 1). A 3-stage ad recommender on the Alibaba
+**TaobaoAd_x1** click log: Amazon OpenSearch + Amazon Neptune retrieval → LightGBM ranking →
+fairness-aware reranking, served by a Streamlit app on EC2.
+
+| member | module | responsibilities |
+|---|---|---|
+| Atif | `data_pipeline/`, `evaluation/` | download, user sampling, history parsing, engagement score, ad text, chronological split, metrics |
+| Apeksha | `retrieval/`, `deploy/` | OpenSearch `team1_*` BM25 + vector + RRF, Neptune graph, candidate recall, EC2 |
+| Mayur | `models/` | Cornac baselines (MostPop, KNN, SVD, BPR, FM), cold start, Stage-2 ranker, checkpoints, tests |
+| Mohith | `reranking/`, `app/` | IPS, MMR, advertiser caps, novelty, exploration slot, trade-offs, Streamlit UI, explanations, telemetry |
+
+## Architecture
 
 ```
-git clone https://github.com/apeksha0463/Ad-Targeting.git
-cd Ad-Targeting
-pip install -r requirements.txt
-python -m data_pipeline.download
-python -m data_pipeline.prepare --fraction 0.05
+ 257,671 ads ──► Stage 1 (p95 38 ms) ──────────────► Stage 2 (p95 7.5 ms) ──► Stage 3 (p95 3 ms) ──► 7-10 cards
+                 OpenSearch team1_ads                 LightGBM LambdaRank        IPS · MMR · caps
+                 BM25 + HNSW vector (weighted RRF)    trained on Stage-1 pools   Thompson exploration slot
+                 ∥ Neptune T1_* graph                 cold users / ads handled   explanations + telemetry
+                 3-hop CF + cold-start via category   by the same model
+                 → ~135 candidates (Recall@100 0.111)
 ```
 
-The data is a random 5% of users (seed 42). Your row counts should be:
-981,915 train, 108,743 valid, 153,900 test.
+## Results (test = day 8, 4,982 users with a click; full tables in `docs/capstone_scorecard.md`)
+
+| | metric | value |
+|---|---|---|
+| Stage 1 | Recall@100 of the candidate pool | **0.111** (random: 0.0004) |
+| Stage 2 | NDCG@10 / HitRate@10 / MRR vs Stage-1 order | **0.0328 / 0.0787 / 0.0332** (+26% / +29% / +25%) |
+| Stage 3 | exploration slot: Coverage@10, Gini@10 | 0.093 → 0.098, 0.427 → 0.410 (−4.6% NDCG) |
+| Serving | end-to-end p95 (sum of stage p95s) | **48.6 ms** (budget 50 ms) |
+
+## Quick start
+
+```
+pip install -r requirements.txt -r requirements_models.txt
+docker compose up -d                 # local OpenSearch + Gremlin (or fill .env for AWS)
+python run_capstone.py               # data -> ingest -> Stage 1 -> Stage 2 -> Stage 3 -> tests
+streamlit run app/streamlit_app.py   # or run_app.bat / ./run_app.sh
+```
+
+Step-by-step instructions: `HOWTO.md`. AWS settings: copy `.env.example` to `.env` and replace
+the `REPLACE_WITH_...` values (`retrieval/README.md`).
+
+## Data
+
+5% of all data, sampled by user (seed 42) so every user's history stays complete: 1,244,320 of
+25,029,426 impressions. Train 980,757 · val 108,973 · test 153,666 rows; 18.5% of test rows are
+ads never seen in training. Details: `docs/day11_data_report.md`, schema: `SCHEMA.md`.
 
 ## Rules
-- Don't use `clk` or `engagement_score` as model inputs.
-- Save test predictions as `predictions/<variant>__seed<N>.csv` with columns `row_id,score`.
-- Baseline to beat: AUC 0.5397, GAUC 0.5202.
+- `clk` and `engagement_score` are targets only, never model inputs.
+- Tune on validation only; test is scored once per final run.
+- No secrets in Git (`.env` is ignored; `tests/test_no_secrets.py`).
+- Shared AWS namespaces: OpenSearch `team1_*`, Neptune `T1_<ENTITY>_<ID>`, S3 `team1/`; never drop
+  another team's data.
 
-## Day 11 deliverables (02:00 PM gate)
-
-```
-pip install -r requirements.txt
-python -m data_pipeline.download
-python -m data_pipeline.build_day11          # data/day11 + docs/day11_data_report.md
-python -m data_pipeline.verify_day11         # 0 null IDs, train.max < val.min < test.min, cold isolated
-pytest -q tests/test_day11_pipeline.py tests/test_retrieval.py tests/test_cornac_coldstart.py tests/test_reranking.py tests/test_no_secrets.py
-```
-
-| folder | what | proof |
-|---|---|---|
-| root, `docs/` | `SCHEMA.md`, `.env.example`, `.gitignore`, `requirements.txt`, `docs/day11_data_report.md` | `tests/test_no_secrets.py`; report lists counts, join coverage %, seed 42 |
-| `data_pipeline/` | `clean.py`, `fusion.py`, `split.py` (chronological + cold-start), `build_day11.py` | `python -m data_pipeline.verify_day11`, `tests/test_day11_pipeline.py` |
-| `retrieval/` | OpenSearch mapping + bulk ingest; Neptune train-only CSVs + loader | `retrieval.verify_opensearch` (_count, BM25+vector < 20 ms), `retrieval.verify_neptune` (V/E counts, 1 path) |
-| `models/` | `cornac_data.py` (`BaseMethod.from_splits`), `mostpop_smoke.py` | `tests/test_cornac_coldstart.py`, `reports/day11_mostpop_val.json` |
-| `reranking/`, `app/` | exposure/Gini audit, propensities (TAU=0.0005), frozen contract, Streamlit skeleton | `tests/test_reranking.py` |
-
-Live retrieval (see `retrieval/README.md`):
-
-```
-docker compose up -d                          # local OpenSearch + Gremlin Server
-cp .env.example .env                          # or point it at AWS OpenSearch / Neptune
-python -m retrieval.ingest_opensearch --recreate && python -m retrieval.verify_opensearch
-python -m retrieval.neptune_export && python -m retrieval.neptune_loader gremlin --drop-first
-python -m retrieval.verify_neptune
-```
+## Documents
+| file | content |
+|---|---|
+| `docs/CAPSTONE_LOG.md` | what was done, step by step, and why |
+| `docs/capstone_scorecard.md` | performance and latency of every model in every stage |
+| `docs/CAPSTONE_REQUIREMENTS.md` | course requirements checklist |
+| `docs/PROJECT_STATUS.md` | per-member status |
+| `docs/day11_data_report.md`, `docs/day11_retro.md`, `docs/day12_13_retro.md` | daily deliverables |
+| `reports/` | generated result tables (Stage 1, 2, 3, per-model, EDA) |
+| `notebooks/` | executed walkthroughs |

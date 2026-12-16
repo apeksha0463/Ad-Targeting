@@ -13,7 +13,7 @@ Use --no-cold to leave them out.
 
 Vertices (~label):  user, ad (is_cold_start:Bool), category, brand, advertiser
 Edges (~label):     user -impressed-> ad   (impressions:Int, clicks:Int)   train only
-                    ad   -in_category-> category
+                    ad   -in_category-> category       (cold ads: new_in_category)
                     ad   -has_brand->   brand       (brand 0 = unknown is skipped)
                     ad   -by_advertiser-> advertiser
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -32,8 +33,23 @@ AD_PROPS = {"price": "Double", "campaign_id": "Int", "is_cold_start": "Bool"}
 AD_META = ["adgroup_id", "cate_id", "brand", "customer", "price", "campaign_id"]
 
 
-def vid(kind, value):
-    return f"{kind}:{int(value)}"
+# Day 11 shared-cluster rule: prefix EVERY ~id with team + entity type, e.g. T1_U_101.
+TEAM_PREFIX = os.environ.get("NEPTUNE_TEAM_PREFIX", "T1")       # T1 = team1
+TEAM_NAME = os.environ.get("NEPTUNE_TEAM_NAME", "team1")         # `team` property on every vertex
+ENTITY = {"user": "U", "ad": "A", "category": "C", "brand": "B", "advertiser": "ADV"}
+KIND = {v: k for k, v in ENTITY.items()}
+EDGE = {"impressed": "IMP", "in_category": "CAT", "has_brand": "BRD", "by_advertiser": "ADV"}
+
+
+def vid(kind, value, prefix=None):
+    """Vertex ~id, e.g. vid('user', 101) -> 'T1_U_101'."""
+    return f"{prefix or TEAM_PREFIX}_{ENTITY[kind]}_{int(value)}"
+
+
+def parse_vid(vertex_id):
+    """'T1_A_55' -> ('ad', 55)."""
+    _, code, value = str(vertex_id).split("_", 2)
+    return KIND[code], int(value)
 
 
 def _typed(df, types):
@@ -46,7 +62,8 @@ def build(train, cold_ads=None):
     users = (train.sort_values("event_idx").drop_duplicates("userid", keep="last")
              [["userid", *USER_PROPS]])
     users = _typed(users.assign(**{"~id": users.userid.map(lambda v: vid("user", v)),
-                                   "~label": "user"}).drop(columns="userid"), USER_PROPS)
+                                   "~label": "user", "team": TEAM_NAME}).drop(columns="userid"),
+                   {**USER_PROPS, "team": "String"})
 
     ad_meta = train.drop_duplicates("adgroup_id")[AD_META].assign(is_cold_start=False)
     if cold_ads is not None and len(cold_ads):
@@ -56,13 +73,15 @@ def build(train, cold_ads=None):
     ad_meta["is_cold_start"] = ad_meta.is_cold_start.map({True: "true", False: "false"})
     ads = ad_meta[["adgroup_id", *AD_PROPS]]
     ads = _typed(ads.assign(**{"~id": ads.adgroup_id.map(lambda v: vid("ad", v)),
-                               "~label": "ad"}).drop(columns="adgroup_id"), AD_PROPS)
+                               "~label": "ad", "team": TEAM_NAME}).drop(columns="adgroup_id"),
+                 {**AD_PROPS, "team": "String"})
 
     def simple(col, kind, skip_zero=False):
         vals = ad_meta[col].drop_duplicates()
         if skip_zero:
             vals = vals[vals != 0]
-        return pd.DataFrame({"~id": vals.map(lambda v: vid(kind, v)), "~label": kind})
+        return pd.DataFrame({"~id": vals.map(lambda v: vid(kind, v)), "~label": kind,
+                             "team:String": TEAM_NAME})
 
     cats = simple("cate_id", "category")
     brands = simple("brand", "brand", skip_zero=True)
@@ -76,17 +95,26 @@ def build(train, cold_ads=None):
         "~label": "impressed",
         "impressions:Int": imp.impressions, "clicks:Int": imp.clicks})
 
+    def category_links():
+        """Warm ads -> in_category; cold ads -> new_in_category. The separate label lets the
+        cold-start query walk category -> NEW ads only, instead of scanning every ad of a
+        hub category (Day 12 supernode gotcha; Neptune indexes edge labels)."""
+        e = link("cate_id", "category", "in_category")
+        e.loc[(ad_meta["is_cold_start"] == "true").to_numpy(), "~label"] = "new_in_category"
+        return e
+
     def link(col, kind, label, skip_zero=False):
         m = ad_meta if not skip_zero else ad_meta[ad_meta[col] != 0]
         return pd.DataFrame({"~from": m.adgroup_id.map(lambda v: vid("ad", v)),
                              "~to": m[col].map(lambda v: vid(kind, v)), "~label": label})
 
     edges = {"edges_impressed.csv": e_imp,
-             "edges_in_category.csv": link("cate_id", "category", "in_category"),
+             "edges_in_category.csv": category_links(),
              "edges_has_brand.csv": link("brand", "brand", "has_brand", skip_zero=True),
              "edges_by_advertiser.csv": link("customer", "advertiser", "by_advertiser")}
     for name, e in edges.items():
-        e.insert(0, "~id", [f"{name[6:-4]}:{i}" for i in range(len(e))])
+        code = EDGE[name[6:-4]]
+        e.insert(0, "~id", [f"{TEAM_PREFIX}_E_{code}_{i}" for i in range(len(e))])
 
     def first(df):  # ~id, ~label first, as Neptune expects
         lead = [c for c in ("~id", "~from", "~to", "~label") if c in df.columns]

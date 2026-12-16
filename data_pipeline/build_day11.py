@@ -29,9 +29,9 @@ def run(raw_dir, out_dir, fraction=config.USER_FRACTION, seed=config.SEED,
     out.mkdir(parents=True, exist_ok=True)
 
     # 1. read + sample users (same hash for both files) + event_idx
-    n_train_file = cl.count_rows(raw / "train.csv")
+    # one pass over each file; test rows are numbered after every train.csv row
     days17, n17 = cl.read_sampled(raw / "train.csv", fraction, seed, offset=0)
-    day8, n8 = cl.read_sampled(raw / "test.csv", fraction, seed, offset=n_train_file)
+    day8, n8 = cl.read_sampled(raw / "test.csv", fraction, seed, offset=n17)
 
     # 2. cleaning
     days17, rep17 = cl.clean(days17, "days_1_7")

@@ -1,80 +1,58 @@
-# Project status by team member
+# Ad Targeting Capstone Project: status by team member
 
-Checked against the team plan (section 9, module assignments). "Proof" is a command
-that passes, or an output file in the repo. All tests: `pytest tests/` gives **62 passed**
-(the live OpenSearch/Gremlin tests need `RUN_LIVE_RETRIEVAL=1` and `docker compose up -d`).
+Checked against the team plan and the Sprint 6 reference materials (`docs/CAPSTONE_REQUIREMENTS.md`).
+All results are on the full capstone data (5% of TaobaoAd_x1, sampled by user, seed 42); numbers in
+`docs/capstone_scorecard.md`. Tests: `pytest tests/` (live retrieval checks with `RUN_LIVE_RETRIEVAL=1`).
 
-## Repository structure (planned vs present)
-
-| folder | status |
-|---|---|
-| `data_pipeline/` | present |
-| `retrieval/` | present |
-| `models/` | present |
-| `reranking/` | present |
-| `app/` | present |
-| `notebooks/` | present: `01_end_to_end_walkthrough.ipynb`, `02_opensearch_neptune_integration.ipynb` (both executed, 0 errors) |
-| `evaluation/` | present |
-| extra | `deploy/` (EC2), `docs/`, `reports/`, `tests/`, `ui_data/` |
-
-## Atif: `data_pipeline/` and `evaluation/` (Multi-Modal Integration)
+## Atif: `data_pipeline/` and `evaluation/` (Multi-Modal Integration 8%)
 
 | responsibility | status | proof |
 |---|---|---|
-| Download + extract TaobaoAd_x1 (MD5 checked) | done | `data_pipeline/download.py` |
-| Random user sampling (5%, seed 42) | done | `prepare.keep_user`; 981,915 / 108,743 / 153,900 rows (README_models.md) |
-| Parse behaviour history sequences | done | `features.parse_histories` |
-| Fused engagement score | done | `features.add_engagement_score` (target only) |
-| Synthesized ad text | done | `features.add_ad_text` |
-| Chronological split | done (Day 11) | `split.py`, `verify_day11.py` (21 checks), `tests/test_day11_pipeline.py` |
-| Multi-modal fusion (profile + sequence + text + vector) | done (Day 11) | `fusion.py`, join coverage in `docs/day11_data_report.md` |
-| Evaluation metrics | done | `evaluation/metrics.py` (AUC, GAUC, LogLoss, NDCG, Recall, MRR) |
-| Ablation tables | **partial** | `evaluation/results/ablation.md` has only the baseline row. Model variants are compared in `reports/model_results.md`; rerun `python -m evaluation.ablation` after `models.run_all` to fill it |
-| Data report with real chronological counts | **pending: needs the data** | run `python -m data_pipeline.build_day11` |
+| Download + extract TaobaoAd_x1 (MD5 checked) | ✅ | `data_pipeline/download.py`: train.csv / test.csv OK |
+| User sampling, 5% of all data, seed 42, full histories kept | ✅ | 1,244,320 of 25,029,426 rows (4.97%) |
+| Reproducible cleaning | ✅ | `clean.py`: 0 null IDs, 1,162 duplicates removed |
+| Behaviour history parsing, engagement score, synthesized ad text | ✅ | `features.py` |
+| Multi-modal fusion (profile + sequence + text + 64-d vector) | ✅ | `fusion.py`, join coverage in `docs/day11_data_report.md` |
+| Chronological train / val / test + cold-start isolation | ✅ | `verify_day11.py` 21/21 on real data |
+| Evaluation metrics (no GAUC) | ✅ | `evaluation/metrics.py`: AUC, NDCG@k, MAP@k, HitRate@k, Recall@k, MRR, end-to-end list metrics, Coverage, Gini |
+| EDA on capstone data | ✅ | `reports/eda/eda_summary.md` |
+| Ablation table | ✅ | `evaluation/results/ablation.md` (from `models.run_all` predictions) |
 
-## Apeksha: `retrieval/` and AWS deployment (Data Synthesis, Architecture)
-
-| responsibility | status | proof |
-|---|---|---|
-| OpenSearch indexing under `team1_*` | done | default index `team1_ads`; `ingest_opensearch.py` |
-| Hybrid BM25 + vector retrieval | done | `opensearch_mapping.json` (BM25 + 64-d HNSW); `verify_opensearch.py`: probe ad is top hit, median 6 ms (local) |
-| RRF | done | `hybrid.py` (client-side RRF, k = 60) + tests |
-| Candidate recall evaluation | done (subset) | `reports/candidate_recall.md`: 66 real users, Recall@100 BM25 0.351, RRF 0.357, kNN 0.158, random 0.032. Full-data run: `python -m retrieval.candidates` |
-| Neptune graph ingestion | done (local) | train-only CSVs + loader, cold-start ads as metadata-only vertices; V/E counts, 1 `.path()`, 0 leaked users, 0 impressed edges on cold ads (Gremlin Server 3.7.2) |
-| Gremlin candidate generation (Day 8 lab) | done (local) | `retrieval/graph_recs.py`: 2-hop lookalikes, 3-hop CF with fan-out cap, cold-start rescue via category with `.path()`; `test_live_graph_recs` |
-| OpenSearch + Neptune in the app | done | **Live retrieval** tab: BM25 / k-NN / RRF and graph candidates; clear message when not configured or unreachable |
-| AWS connection placeholders | done | `.env.example` (`REPLACE_WITH_...`), `OPENSEARCH_MODE` / `NEPTUNE_MODE` = `aws` or `local`; `notebooks/02_opensearch_neptune_integration.ipynb` |
-| EC2 setup and deployment | done (tested in container) | `deploy/ec2_user_data.sh` + systemd unit; tested on Ubuntu 24.04: app healthy, HTTP 200 |
-| Live AWS OpenSearch / Neptune / EC2 | **not verified** | needs the team's AWS account; fill `.env` and rerun the verify scripts |
-
-## Mayur: `models/` (Algorithmic Rigor, Checkpoint)
+## Apeksha: `retrieval/` and AWS deployment (Data Synthesis 3%, Architecture 8%)
 
 | responsibility | status | proof |
 |---|---|---|
-| Cornac baselines: MostPop, ItemKNN, UserKNN, SVD | done | `models/baselines.py`, `models/cf.py`; 3-seed table in `reports/model_results.md` |
-| FM | done | `models/fm.py`; best GAUC 0.5374 (+0.0172 over baseline) |
-| Cold-start for new ads and users | done | `models/coldstart.py`; subset table in `reports/model_results.md` |
-| Cornac `BaseMethod.from_splits` + cold item map test | done (Day 11) | `models/cornac_data.py`, `tests/test_cornac_coldstart.py` |
-| MostPop val baseline logged | **pending: needs the data** | `python -m models.mostpop_smoke` writes `reports/day11_mostpop_val.json` |
-| Ranking evaluation | done | AUC/GAUC/NDCG/Recall/HitRate/MRR across seeds 42-44 |
-| Checkpoints | done | `models/checkpoints/` (FM, MostPop, TF-IDF); reloaded and scored on the UI subset: FM AUC 0.597, GAUC 0.546 |
-| Unit tests | done | `tests/test_models.py`: 7 passed |
+| OpenSearch `team1_ads`: BM25 + HNSW vector, explicit mapping | ✅ | 257,671 ads, 0 errors; `verify_opensearch` PASS |
+| Hybrid retrieval with weighted RRF (tuned on validation) | ✅ | `hybrid.py`; one `msearch` for BM25 + k-NN |
+| Neptune graph, Day 11 namespace rules (`T1_*` ids, `team` property, scoped drop, S3 `team1/`) | ✅ | 489,075 V / 1,580,718 E; `verify_neptune` PASS; `test_live_drop_is_scoped_to_team` |
+| Gremlin candidates with supernode caps (3-hop CF, cold-start via category, `.path()`) | ✅ | `graph_recs.py`, p95 ≈ 10–28 ms |
+| Candidate recall evaluation | ✅ | Stage-1 pool Recall@100 = 0.111; p95 38.3 ms (`reports/stage1_test.json`) |
+| EC2 deployment | ✅ (container-tested) | `deploy/ec2_user_data.sh`, systemd unit |
+| Live AWS OpenSearch / Neptune / EC2 | ⏳ team | fill `.env` (placeholders), run `run_capstone.py --neptune-load bulk` from EC2 |
 
-## Mohith: `reranking/` and `app/` (UI, bias)
+## Mayur: `models/` (Algorithmic Rigor 8%, Checkpoint 3%)
 
 | responsibility | status | proof |
 |---|---|---|
-| IPS with clipping | done | `bias_audit.py` (TAU 0.0005, 108,824 ads clipped), `policies.ips` |
-| MMR | done | `policies.mmr` |
-| Advertiser caps | done | `policies.apply_cap` (cap 1 gives max 1 ad per advertiser) |
-| Novelty scoring | done | `policies.novelty` (-log2 exposure share, 0-1) |
-| Trade-off analysis | done | `reranking/tradeoff.md` / `.png`: 90 real users, 9 policies; MMR λ 0.5 raises ILD 0.772 to 0.840 and NDCG 0.281 to 0.295; IPS β 0.5 raises tail share 0.22 to 0.49 at -0.076 NDCG |
-| Streamlit UI | done | `app/streamlit_app.py`: 4 tabs, 5 presets, first load ~3 s, preset switch ~80 ms |
-| Explanations | done | `reranking/explain.py`: history match, train CTR, cold ad, rank change |
-| Feedback and exposure logging | done | `logs/feedback.jsonl`, `logs/exposure.jsonl`; tested by `test_app_feedback_writes_log` |
+| Cornac baselines: MostPop, ItemKNN, UserKNN, SVD + **BPR** (implicit), FM | ✅ | `baselines.py`, `cf.py`, `fm.py`; 3-seed table `reports/model_results.md` |
+| Cornac `BaseMethod.from_splits` + cold-item `iid_map` test; MostPop val baseline | ✅ | `cornac_data.py`, `tests/test_cornac_coldstart.py`, `reports/day11_mostpop_val.json` |
+| Cold-start handling for new ads and users | ✅ | `coldstart.py`; Stage-2 ranker scores every new user / ad (no NaN, full slates: `tests/test_latency_coldstart.py`) |
+| Stage-2 heavy ranker beating Stage 1 | ✅ | LightGBM LambdaRank on Stage-1 pools: NDCG@10 0.0261 → 0.0328 (+26%), p95 7.5 ms (`models/ltr.py`, `reports/stage2_results.md`) |
+| Hybrid router | ✅ | weighted α-router (baseline) + stacker; cold users / ads routed |
+| Checkpoints, unit tests | ✅ | `models/checkpoints/`, `tests/test_models.py`, serving model `ui_data/ltr_serving.txt` |
 
-## What only the team can still do
+## Mohith: `reranking/` and `app/` (Bias 8%, Trade-offs 8%, UI 8%)
 
-1. Run `python run_day11.py` on a machine with the data (fills the data report and the MostPop val log).
-2. Run `python -m evaluation.ablation --baseline full` after `models.run_all` to fill the ablation table.
-3. Point `.env` at the team's AWS OpenSearch/Neptune, run `retrieval.verify_opensearch` / `verify_neptune`, and launch EC2 with `deploy/ec2_user_data.sh`.
+| responsibility | status | proof |
+|---|---|---|
+| Exposure / Gini bias audit, IPS with clipped propensities (TAU 0.0005) | ✅ | `bias_audit.md`: Gini 0.626, 47.2% of ads clipped |
+| MMR, advertiser caps, novelty | ✅ | `policies.py` |
+| Bandit exploration slot (Thompson sampling) | ✅ | `bandit.py`: +5.5% coverage, −0.017 Gini for −4.6% NDCG |
+| Trade-off analysis on full test set | ✅ | `reports/stage3_results.md` (4,978 users, 7 policies, latency) |
+| Streamlit UI on the 3-stage funnel with live Stage 2 + 3 | ✅ | `app/streamlit_app.py`: personas, cold-start badge, non-personalised mode, evaluator mode, clear-history |
+| Explanations (history match, CTR, graph `.path()`) | ✅ | card reason + "Why this ad?" drawer |
+| Telemetry and feedback JSONL | ✅ | `logs/telemetry.jsonl` (impression id, hashed user, model version, is_warm, alpha_eff, latency), `logs/feedback.jsonl` |
+
+## Still to do by the team
+1. Fill `.env` with the AWS OpenSearch / Neptune / S3 values and run the pipeline from the in-VPC EC2.
+2. Day 15 presentation (template: 10 slides, 15 min + 8 min Q&A) from `docs/capstone_scorecard.md`.

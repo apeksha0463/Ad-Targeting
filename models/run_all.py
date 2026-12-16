@@ -14,18 +14,17 @@ from models import baselines, cf, coldstart, common, fm
 
 LOGGER = logging.getLogger("models.run_all")
 
-BASELINE_AUC = 0.5397
-BASELINE_GAUC = 0.5202
+BASELINE_VARIANT = "mostpop"      # deltas are reported against this run's MostPop
 
 METRIC_ORDER: tuple[str, ...] = (
     "AUC",
     "LogLoss",
-    "GAUC",
     "NDCG@5",
     "Recall@5",
     "NDCG@10",
     "Recall@10",
     "HitRate@10",
+    "MAP@10",
     "MRR",
 )
 
@@ -35,6 +34,7 @@ VARIANT_ORDER: tuple[str, ...] = (
     "itemknn",
     "userknn",
     "svd",
+    "bpr",
     "fm",
     "coldstart",
 )
@@ -69,14 +69,11 @@ def _summarize_runs(per_seed_rows: list[dict[str, Any]]) -> tuple[pd.DataFrame, 
             csv_row[f"{col}_std"] = std_v
             md_row[col] = md_str
 
+        base_auc = float(raw_df.loc[raw_df["variant"] == BASELINE_VARIANT, "AUC"].mean())
         csv_row["delta_AUC_vs_baseline"] = (
-            csv_row["AUC_mean"] - BASELINE_AUC if np.isfinite(csv_row["AUC_mean"]) else np.nan
-        )
-        csv_row["delta_GAUC_vs_baseline"] = (
-            csv_row["GAUC_mean"] - BASELINE_GAUC if np.isfinite(csv_row["GAUC_mean"]) else np.nan
+            csv_row["AUC_mean"] - base_auc if np.isfinite(csv_row["AUC_mean"]) else np.nan
         )
         md_row["ΔAUC"] = f"{csv_row['delta_AUC_vs_baseline']:+.4f}"
-        md_row["ΔGAUC"] = f"{csv_row['delta_GAUC_vs_baseline']:+.4f}"
 
         csv_records.append(csv_row)
         md_records.append(md_row)
@@ -96,7 +93,6 @@ def _format_coldstart_markdown(subset_rows: list[dict[str, Any]]) -> str:
             continue
         n_rows = int(sub["rows"].iloc[0])
         auc_mean = float(sub["AUC"].mean()) if "AUC" in sub else np.nan
-        gauc_mean = float(sub["GAUC"].mean()) if "GAUC" in sub else np.nan
         ndcg10 = float(sub["NDCG@10"].mean()) if "NDCG@10" in sub else np.nan
         rec10 = float(sub["Recall@10"].mean()) if "Recall@10" in sub else np.nan
         hr10 = float(sub["HitRate@10"].mean()) if "HitRate@10" in sub else np.nan
@@ -106,7 +102,6 @@ def _format_coldstart_markdown(subset_rows: list[dict[str, Any]]) -> str:
                 "test_rows": n_rows,
                 "share": f"{100.0 * n_rows / float(df[df['subset'] == 'all_test']['rows'].iloc[0]):.2f}%",
                 "AUC": f"{auc_mean:.4f}" if np.isfinite(auc_mean) else "nan",
-                "GAUC": f"{gauc_mean:.4f}" if np.isfinite(gauc_mean) else "nan",
                 "NDCG@10": f"{ndcg10:.4f}" if np.isfinite(ndcg10) else "nan",
                 "Recall@10": f"{rec10:.4f}" if np.isfinite(rec10) else "nan",
                 "HitRate@10": f"{hr10:.4f}" if np.isfinite(hr10) else "nan",
@@ -134,9 +129,10 @@ def _write_reports(
     md_sections = [
         "# Ranking Model Results",
         "",
-        f"Seeds: {', '.join(map(str, seeds))} | Reference baseline: AUC={BASELINE_AUC:.4f}, GAUC={BASELINE_GAUC:.4f}",
+        f"Seeds: {', '.join(map(str, seeds))} | ΔAUC vs `{BASELINE_VARIANT}` | capstone data "
+        "(5% of users, chronological split; test = day 8 logged impressions)",
         "",
-        "Note: `AUC`, `LogLoss`, `GAUC`, `NDCG@5`, `Recall@5`, `NDCG@10`, `Recall@10`, and `MRR` are computed via `evaluation/metrics.py`; `HitRate@10` is computed in `models/common.py` (`hit_rate_at_k`).",
+        "Note: `AUC`, `LogLoss`, `NDCG@k`, `Recall@k`, `HitRate@10`, `MAP@10` and `MRR` are computed via `evaluation/metrics.py`.",
         "",
         to_markdown(md_table),
     ]
@@ -247,11 +243,10 @@ def run_all(
         metrics = common.evaluate_predictions(test_df, scores, seed=seed)
         per_seed_rows.append({"variant": variant, "seed": seed, **metrics})
         LOGGER.info(
-            "[%s | seed=%d] AUC=%.4f GAUC=%.4f NDCG@10=%.4f Recall@10=%.4f",
+            "[%s | seed=%d] AUC=%.4f NDCG@10=%.4f Recall@10=%.4f",
             variant,
             seed,
             metrics["AUC"],
-            metrics["GAUC"],
             metrics["NDCG@10"],
             metrics["Recall@10"],
         )
@@ -284,6 +279,11 @@ def run_all(
             sv = cf.fit_svd(train_df, valid_df=valid_df, seed=seed)
             common.save_checkpoint(sv, f"svd_seed{seed}.pkl", ckpt_dir=ckpt_dir)
             _record("svd", seed, sv.predict(test_df))
+
+        if "bpr" in selected:
+            bp = cf.fit_bpr(train_df, valid_df=valid_df, seed=seed)
+            common.save_checkpoint(bp, f"bpr_seed{seed}.pkl", ckpt_dir=ckpt_dir)
+            _record("bpr", seed, bp.predict(test_df))
 
         if "fm" in selected:
             fm_runner = fm.train_fm(train_df, valid_df=valid_df, seed=seed)

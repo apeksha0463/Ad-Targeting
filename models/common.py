@@ -16,7 +16,7 @@ from evaluation.metrics import evaluate as atif_evaluate
 
 LOGGER = logging.getLogger("models")
 
-DEFAULT_DATA_DIR = Path("data/processed")
+DEFAULT_DATA_DIR = Path("data/day11")      # capstone chronological splits (train / val / test)
 DEFAULT_PRED_DIR = Path("predictions")
 DEFAULT_CKPT_DIR = Path("models/checkpoints")
 DEFAULT_REPORTS_DIR = Path("reports")
@@ -90,6 +90,8 @@ def load_split(
     if split not in {"train", "valid", "test"}:
         raise ValueError(f"Unknown split '{split}'; expected 'train', 'valid', or 'test'")
     path = Path(data_dir) / f"{split}.parquet"
+    if split == "valid" and not path.exists():          # capstone pipeline names it val.parquet
+        path = Path(data_dir) / "val.parquet"
     if not path.exists():
         raise FileNotFoundError(f"Processed split not found: {path}")
     return pd.read_parquet(path, columns=list(columns) if columns is not None else None)

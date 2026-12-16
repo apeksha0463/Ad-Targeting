@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import settings
+from .neptune_export import vid
 
 
 def cold_ad_ids(data_dir, n=50, seed=42):
@@ -25,7 +26,7 @@ def cold_ad_ids(data_dir, n=50, seed=42):
         p = d / f"{name}.parquet"
         if p.exists():
             ads = pd.read_parquet(p, columns=["adgroup_id"]).adgroup_id.drop_duplicates()
-            ids += [f"ad:{v}" for v in ads.sample(min(n, len(ads)), random_state=seed)]
+            ids += [vid("ad", v) for v in ads.sample(min(n, len(ads)), random_state=seed)]
     return sorted(set(ids))
 
 
@@ -39,16 +40,19 @@ def leakage_probe_ids(data_dir, n=50, seed=42):
         if p.exists():
             u = pd.read_parquet(p, columns=["userid"]).userid.drop_duplicates()
             u = u[~u.isin(train_users)]
-            ids += [f"user:{v}" for v in u.sample(min(n, len(u)), random_state=seed)]
+            ids += [vid("user", v) for v in u.sample(min(n, len(u)), random_state=seed)]
     return ids
 
 
 def run(g, manifest=None, forbidden_ids=(), cold_ids=()):
     from gremlin_python.process.graph_traversal import __
 
-    v = g.V().count().next()
-    e = g.E().count().next()
-    path = (g.V().hasLabel("user").outE("impressed").inV().out("in_category")
+    from . import neptune_export
+
+    team = neptune_export.TEAM_NAME          # shared cluster: count only OUR vertices/edges
+    v = g.V().has("team", team).count().next()
+    e = g.V().has("team", team).outE().count().next()
+    path = (g.V().has("team", team).hasLabel("user").outE("impressed").inV().out("in_category")
             .path().by(__.id_()).limit(1).toList())
     path_ids = [str(x) for x in path[0].objects] if path else []
     leaked = g.V(*forbidden_ids).count().next() if forbidden_ids else 0

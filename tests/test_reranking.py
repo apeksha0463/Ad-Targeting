@@ -176,14 +176,68 @@ def test_explanations_and_logging(tmp_path):
 
 def test_app_feedback_writes_log(tmp_path, monkeypatch):
     st_testing = pytest.importorskip("streamlit.testing.v1")
+    if not (ROOT / "ui_data" / "ui_candidates.parquet").exists():
+        pytest.skip("run python -m models.serve_export first")
     monkeypatch.setenv("AD_APP_LOG_DIR", str(tmp_path))
-    at = st_testing.AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=60)
+    at = st_testing.AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=90)
     at.run()
-    assert not at.exception
-    assert [t.label for t in at.tabs] == ["Recommendations", "Live retrieval", "Bias audit",
-                                          "Trade-offs", "Logs"]
-    at.button[0].click().run()
-    assert (tmp_path / "exposure.jsonl").exists() and (tmp_path / "feedback.jsonl").exists()
+    assert not at.exception, at.exception
+    assert [t.label for t in at.tabs] == ["Recommendations", "Live retrieval", "Results",
+                                          "Bias audit", "Trade-offs", "Logs"]
+    tel = [json.loads(l) for l in (tmp_path / "telemetry.jsonl").read_text().splitlines()]
+    rec = tel[-1]
+    for key in ("impression_id", "user_hash", "model_version", "is_warm", "alpha_eff", "latency_ms"):
+        assert key in rec, key
+    assert len(rec["shown"]) == 7 and rec["latency_ms"]["total_ms"] > 0
+    assert str(rec["user_hash"]) != str(at.session_state["user_Existing user"])   # pseudonymised
+    [b for b in at.button if b.label == "Relevant"][0].click().run()
+    fb = json.loads((tmp_path / "feedback.jsonl").read_text().splitlines()[-1])
+    assert fb["impression_id"] == rec["impression_id"]
     for preset in ("Diverse (MMR)", "Fair to advertisers", "Debias exposure (IPS)", "Balanced"):
-        at.radio[0].set_value(preset).run()
+        at.radio(key="preset").set_value(preset).run()
         assert not at.exception, preset
+
+
+def test_app_cold_start_persona_and_non_personalised(tmp_path, monkeypatch):
+    st_testing = pytest.importorskip("streamlit.testing.v1")
+    if not (ROOT / "ui_data" / "ui_candidates.parquet").exists():
+        pytest.skip("run python -m models.serve_export first")
+    monkeypatch.setenv("AD_APP_LOG_DIR", str(tmp_path))
+    at = st_testing.AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=90)
+    at.run()
+    at.radio(key="persona").set_value("New user (cold start)").run()
+    assert not at.exception
+    assert any("New user" in i.value for i in at.info)          # honest cold-start badge
+    at.toggle(key="personalised").set_value(False).run()
+    assert not at.exception
+    at.toggle(key="evaluator").set_value(True).run()
+    assert not at.exception and len(at.dataframe) >= 1
+
+
+# ------------------------------------------------------------- bandit slot
+from reranking import bandit  # noqa: E402
+
+
+def test_thompson_slot_inserts_one_explorable_ad_at_slot_4():
+    exp = pd.DataFrame({"adgroup_id": [1, 2, 3, 4, 5, 6], "train_impressions": [1000, 900, 800, 700, 1, 1],
+                        "train_clicks": [50, 45, 40, 35, 0, 0]})
+    b = bandit.ThompsonSlot.from_exposure(exp)
+    ranked = [1, 2, 3, 4]
+    new_list, pick = b.apply(ranked, pool=[1, 2, 3, 4, 5, 6, 7], seed=0,
+                             is_explorable=bandit.explorable({5: TAU, 6: TAU}, train_ads={1, 2, 3, 4, 5, 6}))
+    assert pick in {5, 6, 7} and new_list[3] == pick and len(new_list) == 4
+    assert new_list[:3] == [1, 2, 3]
+
+
+def test_thompson_prefers_arms_that_earn_clicks():
+    b = bandit.ThompsonSlot(global_ctr=0.05)
+    for _ in range(200):
+        b.update(10, clicked=True)
+        b.update(11, clicked=False)
+    picks = [b.apply([1, 2, 3, 4], [1, 2, 3, 4, 10, 11], lambda a: a >= 10, seed=s)[1] for s in range(50)]
+    assert picks.count(10) > 45
+
+
+def test_thompson_no_arms_keeps_list():
+    b = bandit.ThompsonSlot()
+    assert b.apply([1, 2, 3, 4], [1, 2, 3, 4], lambda a: True, seed=0) == ([1, 2, 3, 4], None)

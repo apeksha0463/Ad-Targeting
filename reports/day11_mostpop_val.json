@@ -1,0 +1,18 @@
+{
+  "model": "MostPop (cornac)",
+  "split": "val",
+  "k": 10,
+  "metrics": {
+    "Recall@10": 0.017523,
+    "NDCG@10": 0.010416,
+    "Precision@10": 0.002336,
+    "AUC": 0.612222
+  },
+  "train_users": 5000,
+  "train_items": 54282,
+  "val_users_evaluated": 1147,
+  "cold_val_items_excluded": 3920,
+  "seconds": 0.46,
+  "seed": 42,
+  "data_dir": "data/day11"
+}

@@ -18,6 +18,22 @@ from retrieval import ingest_opensearch, neptune_export, verify_opensearch
 LIVE = os.environ.get("RUN_LIVE_RETRIEVAL") == "1"
 
 
+@pytest.fixture
+def test_namespace(monkeypatch):
+    """Live graph tests write and drop ONLY under a throw-away namespace (T9_ / team9_pytest),
+    never the real team1 graph that shares the cluster."""
+    monkeypatch.setattr(neptune_export, "TEAM_PREFIX", "T9")
+    monkeypatch.setattr(neptune_export, "TEAM_NAME", "team9_pytest")
+    yield "T9"
+    if LIVE:                                   # clean up only the test namespace
+        from retrieval import neptune_loader, settings as st_
+        g, conn = st_.gremlin_traversal()
+        try:
+            neptune_loader.drop_team(g, "team9_pytest")
+        finally:
+            conn.close()
+
+
 @pytest.fixture(scope="module")
 def day11(tmp_path_factory):
     root = tmp_path_factory.mktemp("retr")
@@ -54,11 +70,11 @@ def test_neptune_export_is_train_only(day11):
     train = pd.read_parquet(d / "train.parquet")
     users = pd.read_csv(day11 / "neptune" / "vertices_user.csv")
     ads = pd.read_csv(day11 / "neptune" / "vertices_ad.csv")
-    assert set(users["~id"]) == {f"user:{u}" for u in train.userid.unique()}
+    assert set(users["~id"]) == {f"T1_U_{u}" for u in train.userid.unique()}
     warm = ads[~ads["is_cold_start:Bool"]]
-    assert set(warm["~id"]) == {f"ad:{a}" for a in train.adgroup_id.unique()}
+    assert set(warm["~id"]) == {f"T1_A_{a}" for a in train.adgroup_id.unique()}
     # cold-start ads exist only as metadata vertices: no impressed edge reaches them
-    cold = {f"ad:{a}" for a in pd.read_parquet(d / "test_cold.parquet").adgroup_id}
+    cold = {f"T1_A_{a}" for a in pd.read_parquet(d / "test_cold.parquet").adgroup_id}
     assert cold and cold <= set(ads.loc[ads["is_cold_start:Bool"], "~id"])
     imp = pd.read_csv(day11 / "neptune" / "edges_impressed.csv")
     assert not cold & set(imp["~to"])
@@ -67,6 +83,21 @@ def test_neptune_export_is_train_only(day11):
     assert cold <= set(cat["~from"])                     # reachable via category
     assert m["cold_ads"] == len(cold | set(ads.loc[ads["is_cold_start:Bool"], "~id"]))
     assert m["vertices"] == sum(len(pd.read_csv(p)) for p in (day11 / "neptune").glob("vertices_*.csv"))
+
+
+def test_neptune_ids_follow_team_prefix_rule(day11):
+    """Day 11: every vertex AND edge ~id is T1_<ENTITY>_<ID>; every vertex has team=team1."""
+    out = day11 / "neptune_ids"
+    neptune_export.export(day11 / "day11", out)
+    for f in out.glob("*.csv"):
+        df = pd.read_csv(f)
+        assert df["~id"].astype(str).str.match(r"^T1_(U|A|C|B|ADV|E_[A-Z]+)_\d+$").all(), f.name
+        if f.name.startswith("vertices"):
+            assert (df["team:String"] == "team1").all(), f.name
+        else:
+            assert df["~from"].str.startswith("T1_").all() and df["~to"].str.startswith("T1_").all()
+    assert neptune_export.parse_vid("T1_ADV_42") == ("advertiser", 42)
+    assert neptune_export.vid("user", 101) == "T1_U_101"
 
 
 def test_neptune_csv_headers(day11):
@@ -101,7 +132,7 @@ def test_live_opensearch(day11):
 
 
 @pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with Gremlin Server running")
-def test_live_gremlin(day11):
+def test_live_gremlin(day11, test_namespace):
     from retrieval import neptune_loader, verify_neptune
     out = day11 / "neptune_live"
     neptune_export.export(day11 / "day11", out)
@@ -195,7 +226,7 @@ def test_local_mode_defaults(monkeypatch):
 
 
 @pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with Gremlin Server running")
-def test_live_graph_recs(day11, monkeypatch):
+def test_live_graph_recs(day11, monkeypatch, test_namespace):
     from retrieval import neptune_loader
     monkeypatch.setenv("NEPTUNE_MODE", "local")
     out = day11 / "neptune_recs"
@@ -211,8 +242,30 @@ def test_live_graph_recs(day11, monkeypatch):
         missing = graph_recs.recommend(g, 10**9, top_k=5)
     finally:
         conn.close()
-    assert len(r["peers"]["rows"]) == 5 and f"user:{user}" not in set(r["peers"]["rows"].peer)
+    assert len(r["peers"]["rows"]) == 5 and f"T9_U_{user}" not in set(r["peers"]["rows"].peer)
     assert len(r["cf"]["rows"]) and not set(r["cf"]["rows"].adgroup_id) & seen
     assert len(r["cold"]["rows"]) and set(r["cold"]["rows"].adgroup_id) <= cold
-    assert all("category:" in p for p in r["cold"]["rows"].path)
+    assert all("T9_C_" in p for p in r["cold"]["rows"].path)
     assert all(v["rows"].empty for v in missing.values())     # unknown user: no crash
+
+
+@pytest.mark.skipif(not LIVE, reason="set RUN_LIVE_RETRIEVAL=1 with Gremlin Server running")
+def test_live_drop_is_scoped_to_team(day11, monkeypatch, test_namespace):
+    """Day 11: never g.V().drop() on the shared cluster. Another team's vertex must survive."""
+    from gremlin_python.process.traversal import T
+    from retrieval import neptune_loader
+    monkeypatch.setenv("NEPTUNE_MODE", "local")
+    out = day11 / "neptune_scoped"
+    neptune_export.export(day11 / "day11", out)
+    neptune_loader.gremlin_load(out, drop_first=True)
+    g, conn = settings.gremlin_traversal()
+    try:
+        g.V("T2_U_1").drop().iterate()
+        g.addV("user").property(T.id, "T2_U_1").property("team", "team2").iterate()
+        ours = g.V().has("team", "team9_pytest").count().next()
+        removed = neptune_loader.drop_team(g)
+        assert removed == ours and g.V().has("team", "team9_pytest").count().next() == 0
+        assert g.V("T2_U_1").count().next() == 1            # other team untouched
+        g.V("T2_U_1").drop().iterate()
+    finally:
+        conn.close()

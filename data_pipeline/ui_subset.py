@@ -5,11 +5,9 @@
 Writes:
   ui_test_subset.parquet   test rows (original row_id, all columns) for ~150 users
   ad_exposure.parquet/.csv adgroup_id, train_impressions, train_clicks (full train split)
-  content_matrix.npz, content_matrix_ads.parquet   copied from data/processed
 and prints a check of every condition the UI test needs.
 """
 import argparse
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +23,7 @@ def pick(rng, users, k):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", default="data/processed")
+    ap.add_argument("--data-dir", default="data/day11")
     ap.add_argument("--out", default="ui_data")
     ap.add_argument("--users", type=int, default=150, help="target number of users")
     ap.add_argument("--max-rows", type=int, default=200, help="skip users with more test rows")
@@ -76,9 +74,6 @@ def main():
 
     sub = test[test.userid.isin(chosen)].sort_values("row_id").reset_index(drop=True)
     sub.to_parquet(out / "ui_test_subset.parquet", index=False)
-    for f in ("content_matrix.npz", "content_matrix_ads.parquet"):
-        if (data / f).exists():
-            shutil.copy(data / f, out / f)
 
     # 4. check the conditions the UI test lists
     sst = st.loc[list(chosen)]
@@ -87,7 +82,7 @@ def main():
     checks = [
         ("users in subset (target 100-200)", len(chosen), 100 <= len(chosen) <= 200),
         ("rows in subset", len(sub), True),
-        ("columns (should be 27)", sub.shape[1], sub.shape[1] == 27),
+        ("columns (27 + event_idx, user_in_train, ad_in_train)", sub.shape[1], sub.shape[1] in (27, 30)),
         ("users with 10+ rows", int((sst.rows >= 10).sum()), (sst.rows >= 10).sum() >= 1),
         ("users not in train (need 2+)", int(sst.new_user.sum()), sst.new_user.sum() >= 2),
         ("rows with an ad not in train", n_new_ad_rows, n_new_ad_rows > 0),

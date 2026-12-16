@@ -374,11 +374,11 @@ def run_coldstart(
     subset_metrics = evaluate_coldstart_subsets(model, test_df, scores, seed=seed)
     for subset_name, m in subset_metrics.items():
         LOGGER.info(
-            "ColdStart subset %-14s | rows=%6d | AUC=%s | GAUC=%s",
+            "ColdStart subset %-14s | rows=%6d | AUC=%s | NDCG@10=%s",
             subset_name,
             m["rows"],
             f"{m['AUC']:.4f}" if "AUC" in m else "n/a",
-            f"{m['GAUC']:.4f}" if "GAUC" in m and np.isfinite(m["GAUC"]) else "n/a",
+            f"{m['NDCG@10']:.4f}" if "NDCG@10" in m and np.isfinite(m["NDCG@10"]) else "n/a",
         )
     return full_metrics, subset_metrics
 

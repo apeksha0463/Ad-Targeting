@@ -13,7 +13,7 @@ def onehot(col, ignore=None):
                          shape=(len(col), len(uniques)))
 
 
-def build_item_matrix(train_path="data/processed/train.parquet"):
+def build_item_matrix(train_path="data/day11/train.parquet"):
     d = pd.read_parquet(train_path, columns=["adgroup_id", "cate_id", "brand", "price"])
     ads = d.drop_duplicates("adgroup_id").reset_index(drop=True)
     ads["price_tier"] = pd.qcut(ads.price, 4, labels=False, duplicates="drop")
@@ -25,6 +25,6 @@ def build_item_matrix(train_path="data/processed/train.parquet"):
 
 if __name__ == "__main__":
     ads, X = build_item_matrix()
-    sp.save_npz("data/processed/content_matrix.npz", X)
-    ads.to_parquet("data/processed/content_matrix_ads.parquet", index=False)
+    sp.save_npz("data/day11/content_matrix.npz", X)
+    ads.to_parquet("data/day11/content_matrix_ads.parquet", index=False)
     print("content matrix:", X.shape)

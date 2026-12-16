@@ -66,7 +66,7 @@ def fit_mostpop(
         model = _build(alpha)
         scores = model.predict(valid_df)
         metrics = common.evaluate_predictions(valid_df, scores)
-        LOGGER.info("MostPop alpha=%.1f | valid AUC=%.4f GAUC=%.4f", alpha, metrics["AUC"], metrics["GAUC"])
+        LOGGER.info("MostPop alpha=%.1f | valid AUC=%.4f NDCG@10=%.4f", alpha, metrics["AUC"], metrics["NDCG@10"])
         if metrics["AUC"] > best_auc:
             best_auc = metrics["AUC"]
             best_model = model
@@ -187,11 +187,11 @@ def fit_tfidf(
         scores = model.predict(valid_df)
         metrics = common.evaluate_predictions(valid_df, scores)
         LOGGER.info(
-            "TF-IDF sublinear_tf=%s btag_repeat=%s | valid AUC=%.4f GAUC=%.4f",
+            "TF-IDF sublinear_tf=%s btag_repeat=%s | valid AUC=%.4f NDCG@10=%.4f",
             sub_tf,
             use_bt,
             metrics["AUC"],
-            metrics["GAUC"],
+            metrics["NDCG@10"],
         )
         if metrics["AUC"] > best_auc:
             best_auc = metrics["AUC"]

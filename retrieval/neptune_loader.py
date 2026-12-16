@@ -79,6 +79,21 @@ def _props(row, cols):
     return out
 
 
+def drop_team(g, team=None, batch=5000):
+    """Delete ONLY this team's vertices (and their edges). Never g.V().drop() on a
+    shared cluster: other teams' graphs live in the same Neptune database."""
+    from .neptune_export import TEAM_NAME
+
+    team = team or TEAM_NAME
+    total = 0
+    while True:
+        n = g.V().has("team", team).limit(batch).count().next()
+        if not n:
+            return total
+        g.V().has("team", team).limit(batch).drop().iterate()
+        total += n
+
+
 def gremlin_load(csv_dir, batch=200, drop_first=False):
     from gremlin_python.process.graph_traversal import __
     from gremlin_python.process.traversal import T
@@ -86,7 +101,7 @@ def gremlin_load(csv_dir, batch=200, drop_first=False):
     g, conn = settings.gremlin_traversal()
     try:
         if drop_first:
-            g.V().drop().iterate()
+            drop_team(g)
         n_v = n_e = 0
         for f in sorted(Path(csv_dir).glob("vertices_*.csv")):
             df = pd.read_csv(f)
@@ -120,8 +135,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["bulk", "gremlin"])
     ap.add_argument("--csv-dir", default="data/neptune")
-    ap.add_argument("--s3-prefix", default="ad-targeting/day11/neptune")
-    ap.add_argument("--drop-first", action="store_true", help="gremlin mode: clear graph first")
+    ap.add_argument("--s3-prefix", default="team1/neptune",
+                    help="Day 11 rule: s3://<bucket>/teamN/...")
+    ap.add_argument("--drop-first", action="store_true",
+                    help="gremlin mode: first delete THIS team's vertices only (team property)")
     a = ap.parse_args(argv)
     if a.mode == "bulk":
         bucket = settings.env("NEPTUNE_S3_BUCKET")
