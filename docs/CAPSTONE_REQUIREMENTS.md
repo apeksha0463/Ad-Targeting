@@ -88,6 +88,6 @@ Marks are moderated per student from commit history and Q&A.
 | Slate health at top: ILD, categories covered, cold-start items surfaced, latency | ✅ |
 | No raw scores shown to end users | ✅ (evaluator mode only) |
 | Telemetry JSONL: impression_id, hashed user id, shown ids + ranks, model_version, is_warm, alpha_eff, latency_ms | ✅ |
-| EC2: systemd `Restart=always`, 0.0.0.0:8501, `/_stcore/health`, swapfile; Streamlit Cloud backup | 🟡 |
+| EC2: systemd `Restart=always`, 0.0.0.0:8501, `/_stcore/health`, swapfile; Streamlit Cloud backup | ✅ (`deploy/`; Streamlit Cloud uses `app/requirements.txt`) |
 | Defense numbers: chronological NDCG@10, Coverage/Gini, p95 ms, telemetry | ✅ scorecard |
 | 15-min presentation (template: 10 slides) + 8-min Q&A | ❌ |

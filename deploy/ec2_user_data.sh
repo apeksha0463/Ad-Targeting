@@ -23,6 +23,13 @@ else
   PY=python3
 fi
 
+# Day 10 hardening: 2 GB swap so a 4 GB t3.medium is not OOM-killed
+if [ ! -f /swapfile ] && [ "${SKIP_SWAP:-0}" != "1" ]; then
+  (fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048) \
+    && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile \
+    && echo "/swapfile none swap sw 0 0" >> /etc/fstab || echo "swap not enabled (continuing)"
+fi
+
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home "$APP_USER"
 
 if [ -d "$APP_DIR/.git" ]; then
