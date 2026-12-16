@@ -29,7 +29,7 @@ Every number below comes from a script in this repo; the command that produced i
 - Neptune graph (train-only interactions): 489,075 vertices, 1,580,718 edges; every `~id` prefixed `T1_<ENTITY>_<ID>`, `team=team1` on every vertex, cold ads linked by `new_in_category` only. Checks: V/E match manifest, 1 `.path()`, 0 of 100 val/test-only users present, 0 impressed edges on 100 cold ads.
 
 Problems found and fixed on the full data:
-1. **Neptune supernode timeouts.** The cold-start walk user → ad → category ← ad scanned every ad of hub categories (thousands) and timed out (30 s). Fix: separate `new_in_category` edge label for cold ads, user's top-10 categories × at most 5 new ads each, and the 3-hop walk starts from the user's 50 most-clicked ads with 25 peers per ad. p95 now ≈ 15 ms.
+1. **Neptune supernode timeouts.** The cold-start walk user → ad → category ← ad scanned every ad of hub categories (thousands) and timed out (30 s). Fix: separate `new_in_category` edge label for cold ads, user's top-10 categories × at most 5 new ads each, and the 3-hop walk starts from the user's 30 most-clicked ads with 15 peers per ad (re-tuned Dec 16, see step 10).
 2. **Sequential calls blew the 40 ms Stage-1 budget** (p95 45 ms). Fix: BM25 + k-NN in one `msearch`, OpenSearch and Neptune called in parallel.
 3. **Weak vector channel** (Recall@100 0.003 with a category-average user vector). Tuned on 300 validation users: user vector from the user's own training ads (0.014), BM25 query with top 10 categories + 5 brands (0.074 → 0.086), weighted RRF with k-NN weight 0.5 (0.088, best).
 4. **Live tests wiped the local team graph** because they used the real `team1` namespace. Fix: tests run in a throw-away `T9_` / `team9_pytest` namespace and clean up only that; verify counts are scoped to the team.
@@ -54,10 +54,10 @@ Stage-2 results: see section 5.
 
 | stage | result | latency p95 |
 |---|---|---|
-| Stage 1 | pool Recall@100 **0.111** (BM25 0.101, weighted RRF 0.098, vector 0.010, Neptune CF 0.007, Neptune cold 0.008; random 0.0004); 18.75% of new-ad clicks in the pool | **38.3 ms** |
-| Stage 2 | serving stacker NDCG@10 **0.0328** vs Stage-1 order 0.0261 (+26%); HitRate@10 0.0787 (+29%); MRR 0.0332 (+25%). Every single base ranker is below the Stage-1 order | **7.5 ms** |
-| Stage 3 | exploration slot: −4.6% NDCG, Coverage@10 0.093 → 0.098, Gini@10 0.427 → 0.410, new/rare ads 36.6% → 42.6% of slots | **2.8 ms** |
-| End to end | sum of stage p95s | **48.6 ms** (budget 50) |
+| Stage 1 | pool Recall@100 **0.147** (BM25 0.101, weighted RRF 0.098, vector 0.010, Neptune CF 0.046, Neptune cold 0.008; random 0.0004); 18.75% of new-ad clicks in the pool | **33.1 ms** |
+| Stage 2 | serving stacker NDCG@10 **0.0379** vs Stage-1 order 0.0261 (+45%); HitRate@10 0.0872 (+43%); MRR 0.0380 (+43%). Every single base ranker is below the Stage-1 order | **11.0 ms** |
+| Stage 3 | exploration slot: −4.0% NDCG, Coverage@10 0.076 → 0.083, Gini@10 0.527 → 0.498, new/rare ads 24.3% → 31.8% of slots | **4.0 ms** |
+| End to end | sum of stage p95s | **48.0 ms** (budget 50) |
 
 ### Step-by-step chronology (Day 13)
 1. Read all 31 reference files; wrote `docs/CAPSTONE_REQUIREMENTS.md` (course rules mapped to the repo).
@@ -74,6 +74,12 @@ Stage-2 results: see section 5.
 8. Stage 3 evaluated on all test users; added the Thompson exploration slot.
 9. App rebuilt on the real pipeline (live Stage 2 + 3, telemetry); regenerated bias audit, EDA,
    per-model 3-seed table and docs; added latency and cold-start test gates.
+10. (Dec 16, while writing the Neptune Workbench notebook) found that the 3-hop CF query restarted the
+    walk with `.V(user)` after `aggregate('seen')`, once per seen ad, so its "50 most-clicked ads" cap
+    kept 50 copies of one ad. Fixed with `sideEffect(...aggregate('seen'))`, re-tuned the caps to
+    30 ads × 15 peers for latency, and re-ran Stage 1 → 2 → 3: Neptune CF Recall@100 0.007 → 0.046,
+    pool 0.111 → 0.147, Stage-1 p95 38.3 → 33.1 ms, deployed NDCG@10 0.0328 → 0.0379. Also fixed
+    `run_capstone.py` loading the local graph with 1,000-row batches (Gremlin stack overflow; default 200).
 
 ### Limitations (state them in the defense)
 - No timestamps: inside days 1–7, file order stands in for time.

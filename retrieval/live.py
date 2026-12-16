@@ -118,7 +118,7 @@ def text_search(query, index=None, k=10):
                       **h["_source"]} for i, h in enumerate(r["hits"]["hits"])]}
 
 
-def graph_candidates(userid, k=10, min_clicks=0, fanout=25):
+def graph_candidates(userid, k=10, min_clicks=0, fanout=15):
     from . import graph_recs
 
     g, conn = settings.gremlin_traversal()

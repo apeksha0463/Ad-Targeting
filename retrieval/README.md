@@ -3,6 +3,8 @@
 Built from the Sprint 6 Day 3 (OpenSearch) and Day 8 (Neptune) lab notebooks,
 applied to the ad catalog. Walkthrough with outputs:
 `notebooks/02_opensearch_neptune_integration.ipynb`. In the app: **Live retrieval** tab.
+On AWS (Neptune is VPC-only): `notebooks/03_neptune_workbench.ipynb` runs in Neptune Workbench:
+S3 upload, `%load`, verification, graph queries and Stage-1 graph Recall / p95 on 500 test users.
 
 ## 1. Fill in your connection details (one place: `.env`)
 
@@ -38,7 +40,7 @@ still a placeholder, every script stops with "Fill in X in .env".
 | `ingest_opensearch.py` | create the index and bulk-load `data/day11/ads.parquet` |
 | `verify_opensearch.py` | `_count` + one hybrid BM25 + k-NN query (< 20 ms, probe ad is top hit) |
 | `candidates.py` | per-user queries from history (top 10 categories + 5 brands; user vector from the user's own training ads) |
-| `stage1.py` | **full Stage 1**: OpenSearch (BM25 + k-NN in one `msearch`) in parallel with Neptune, ~135-ad pool per user, Recall@100 + p50 / p95 per channel → `reports/stage1_<split>.json` |
+| `stage1.py` | **full Stage 1**: OpenSearch (BM25 + k-NN in one `msearch`) in parallel with Neptune, ~158-ad pool per user, Recall@100 + p50 / p95 per channel → `reports/stage1_<split>.json` |
 
 ```
 python -m retrieval.ingest_opensearch --recreate      # full catalog -> team1_ads
@@ -54,7 +56,7 @@ python -m retrieval.candidates --ui-subset            # small real demo -> team1
 | `neptune_export.py` | bulk-loader CSVs (`~id`, `~label`, typed headers). `impressed` edges from **train only**; cold-start ads as metadata-only vertices (`is_cold_start=true`) |
 | `neptune_loader.py` | `bulk`: S3 upload + Neptune `/loader`; `gremlin`: batched inserts (local or small loads) |
 | `verify_neptune.py` | `V()`/`E()` vs manifest, one `.path()`, 0 val/test-only users, 0 impressed edges on cold ads |
-| `graph_recs.py` | Gremlin: 2-hop lookalike users; 3-hop CF (≤ 50 of the user's ads × ≤ 25 peers); cold-start via the user's top 10 categories → ≤ 5 new ads each over `new_in_category` (+ `.path()`) |
+| `graph_recs.py` | Gremlin: 2-hop lookalike users; 3-hop CF (≤ 30 of the user's ads × ≤ 15 peers); cold-start via the user's top 10 categories → ≤ 5 new ads each over `new_in_category` (+ `.path()`) |
 
 ```
 python -m retrieval.neptune_export                    # data/day11 -> data/neptune/*.csv

@@ -42,7 +42,7 @@ Marks are moderated per student from commit history and Q&A.
 | OpenSearch BM25 + HNSW + RRF | ✅ | |
 | Neptune 2-hop, supernode cap, provenance paths, cold-start net, train-only edges | ✅ | |
 | Recall@100 script covering RRF **and Neptune** | ✅ | `retrieval/stage1.py` |
-| Retrieval **p95 latency** | ✅ | 38.3 ms |
+| Retrieval **p95 latency** | ✅ | 33.1 ms |
 | Baseline ladder: MostPop → content TF-IDF → Cornac CF (ItemKNN/SVD), tuned on **validation** | ✅ | chronological split |
 | Metrics: Recall@100 (stage 1), NDCG@10, MRR, Coverage & Gini | ✅ | |
 | tests/: automated cold-start + latency assertions | ✅ | `tests/test_latency_coldstart.py` |
@@ -53,13 +53,13 @@ Marks are moderated per student from commit history and Q&A.
 
 | requirement | status | note |
 |---|---|---|
-| Stage 2 ranks the **~100 Stage-1 candidates** down to top 10 | ✅ | ~135-ad pools |
+| Stage 2 ranks the **~100 Stage-1 candidates** down to top 10 | ✅ | ~158-ad pools |
 | Heavy ranker beats Stage-1 precision baseline; log NDCG lift | ✅ | +26% NDCG@10 |
 | Metrics: NDCG@10, MAP@10, HitRate@10 | ✅ | |
 | Hybrid router (switching by history depth / weighted blend with per-user min-max, α_eff → 1 for cold) | ✅ | router + stacker |
 | Never NaN scores or empty slates for new users/items | ✅ | tested |
 | Negatives for Stage-2 training matched to the Stage-1 pool | ✅ | LambdaRank on val pools |
-| End-to-end p95 latency profiled | ✅ | 48.6 ms |
+| End-to-end p95 latency profiled | ✅ | 48.0 ms (sum of stage p95s) |
 | Exploration slot (1–2 slots) | ✅ | Thompson slot 4 |
 | Side-by-side Day 12 retrieval vs Day 13 hybrid metrics | ✅ | scorecard |
 
@@ -78,7 +78,7 @@ Marks are moderated per student from commit history and Q&A.
 
 | requirement | status |
 |---|---|
-| 3-stage funnel latency: Stage 1 < 40 ms, Stage 2 < 40 ms, Stage 3 < 20 ms; **p95 < 50 ms** target | ✅ 38.3 / 7.5 / 2.8 ms |
+| 3-stage funnel latency: Stage 1 < 40 ms, Stage 2 < 40 ms, Stage 3 < 20 ms; **p95 < 50 ms** target | ✅ 33.1 / 11.0 / 4.0 ms |
 | Hard 20 ms timeouts on OpenSearch/Neptune; `degraded=True` fallback | 🟡 graph failures degrade to OpenSearch-only (counted); client timeout option in `hybrid.search` |
 | `@st.cache_resource` for models and clients; `@st.cache_data` (TTL) for catalog; `st.session_state` for clicks | ✅ |
 | 5–7 cards per view; 1-line "why"; details in an expander (progressive disclosure) | ✅ |

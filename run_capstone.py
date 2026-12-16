@@ -24,7 +24,7 @@ PY = sys.executable
 def steps(neptune_load):
     load = ([PY, "-m", "retrieval.neptune_loader", "bulk"] if neptune_load == "bulk" else
             [PY, "-c", "from retrieval import neptune_loader as n; "
-                       "print(n.gremlin_load('data/neptune', batch=1000, drop_first=True))"])
+                       "print(n.gremlin_load('data/neptune', drop_first=True))"])
     ui = ("import pandas as pd; from retrieval import stage1; "
           "u = pd.read_parquet('ui_data/ui_test_subset.parquet', columns=['userid']).userid.unique().tolist(); "
           "from retrieval import settings; print(stage1.run('data/day11', 'test', settings.opensearch_index(), users=u, tag='ui')['users'])")

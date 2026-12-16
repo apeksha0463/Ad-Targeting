@@ -3,15 +3,15 @@
   "users": 150,
   "index": "team1_ads",
   "graph": true,
-  "pool_size_mean": 131.2,
+  "pool_size_mean": 161.0,
   "users_with_click": 67,
   "recall@100": {
     "bm25": 0.156,
     "knn": 0.0,
     "rrf": 0.1485,
-    "graph_cf": 0.0,
+    "graph_cf": 0.0407,
     "graph_cold": 0.0274,
-    "pool": 0.1759
+    "pool": 0.2092
   },
   "degraded_users": 0,
   "cold_ad_clicks": 18,
@@ -19,29 +19,29 @@
   "random_recall@100": 0.00039,
   "latency_ms": {
     "opensearch_ms": {
-      "p50": 7.6,
-      "p95": 11.6,
-      "mean": 8.2
+      "p50": 6.8,
+      "p95": 11.0,
+      "mean": 7.3
     },
     "opensearch_took_ms": {
-      "p50": 4.0,
-      "p95": 7.0,
-      "mean": 3.9
+      "p50": 3.0,
+      "p95": 5.0,
+      "mean": 3.5
     },
     "graph_cf_ms": {
-      "p50": 6.7,
-      "p95": 34.9,
-      "mean": 10.6
+      "p50": 11.8,
+      "p95": 21.2,
+      "mean": 11.6
     },
     "graph_cold_ms": {
-      "p50": 7.6,
-      "p95": 10.7,
+      "p50": 7.2,
+      "p95": 11.2,
       "mean": 7.1
     },
     "stage1_total_ms": {
-      "p50": 17.0,
-      "p95": 47.3,
-      "mean": 21.4
+      "p50": 21.6,
+      "p95": 34.9,
+      "mean": 22.1
     }
   }
 }

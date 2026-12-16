@@ -1,6 +1,6 @@
 """Graph candidate generation on Neptune with Gremlin (adapted from the Day 8 lab).
 
-    python -m retrieval.graph_recs --user 12345 [--min-clicks 0] [--fanout 25]
+    python -m retrieval.graph_recs --user 12345 [--min-clicks 0] [--fanout 15]
 
 Three traversals over the train-only graph built by retrieval/neptune_export.py.
 An edge user -impressed-> ad counts as positive when clicks >= min_clicks
@@ -57,12 +57,12 @@ def two_hop_peers(g, user_vid, min_clicks=0, top_k=10):
     return pd.DataFrame(rows), text, round((time.perf_counter() - t0) * 1000, 1)
 
 
-USER_ADS_CAP = 50        # start walks from at most the user's 50 most-clicked ads
+USER_ADS_CAP = 30        # start walks from at most the user's 30 most-clicked ads
 TOP_CATEGORIES = 10      # cold-start: the user's 10 most frequent categories
 PER_CATEGORY = 5         # ... and at most 5 new ads from each
 
 
-def three_hop_cf(g, user_vid, min_clicks=0, fanout=25, top_k=10, user_cap=USER_ADS_CAP):
+def three_hop_cf(g, user_vid, min_clicks=0, fanout=15, top_k=10, user_cap=USER_ADS_CAP):
     """user -> ad <- peer -> new ad. Both ends are capped: the user's own ads (user_cap, most
     clicked first) and peers per ad (fanout), so heavy users and hub ads stay fast (Day 12)."""
     from gremlin_python.process.graph_traversal import __
@@ -75,8 +75,8 @@ def three_hop_cf(g, user_vid, min_clicks=0, fanout=25, top_k=10, user_cap=USER_A
     if fanout:
         hop2 = hop2.limit(fanout)
     res = (g.V(user_vid).as_("u")
-           .out("impressed").aggregate("seen")
-           .V(user_vid).outE("impressed").has("clicks", P.gte(min_clicks))
+           .sideEffect(__.out("impressed").aggregate("seen"))
+           .outE("impressed").has("clicks", P.gte(min_clicks))
            .order().by("clicks", Order.desc).limit(user_cap).inV()
            .local(hop2).outV()
            .where(P.neq("u"))
@@ -88,8 +88,8 @@ def three_hop_cf(g, user_vid, min_clicks=0, fanout=25, top_k=10, user_cap=USER_A
     rows = [{"rank": i + 1, "adgroup_id": parse_vid(a)[1], "paths": int(n)}
             for i, (a, n) in enumerate(sorted(res.items(), key=lambda x: -x[1]))]
     cap = f".limit({fanout})" if fanout else ""
-    text = _q(user_vid, f"""  .out('impressed').aggregate('seen')
-  .V('{user_vid}').outE('impressed').has('clicks', gte({min_clicks}))
+    text = _q(user_vid, f"""  .sideEffect(__.out('impressed').aggregate('seen'))
+  .outE('impressed').has('clicks', gte({min_clicks}))
   .order().by('clicks', desc).limit({user_cap}).inV()
   .local(__.inE('impressed').has('clicks', gte({min_clicks})){cap}).outV()
   .where(neq('u'))
@@ -147,7 +147,7 @@ g.V(c).local(__.in('new_in_category').limit({per_category}))""")
     return df, text, round((time.perf_counter() - t0) * 1000, 1)
 
 
-def recommend(g, userid, min_clicks=0, fanout=25, top_k=10):
+def recommend(g, userid, min_clicks=0, fanout=15, top_k=10):
     """All three traversals for one user id (int or 'user:<id>')."""
     u = str(userid) if "_U_" in str(userid) else vid("user", userid)
     out = {}
@@ -163,7 +163,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--user", required=True)
     ap.add_argument("--min-clicks", type=int, default=0)
-    ap.add_argument("--fanout", type=int, default=25)
+    ap.add_argument("--fanout", type=int, default=15)
     ap.add_argument("--k", type=int, default=10)
     a = ap.parse_args(argv)
     g, conn = settings.gremlin_traversal()

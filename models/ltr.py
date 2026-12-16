@@ -2,7 +2,7 @@
 
 Why: the base rankers (MostPop … FM) are trained on LOGGED impressions, where the
 negatives are ads that were shown but not clicked. Stage 2 must instead order the
-~135 Stage-1 candidates, most of which were never shown. Day 13 gotcha: "match Stage-2
+~158 Stage-1 candidates, most of which were never shown. Day 13 gotcha: "match Stage-2
 training negatives to the Stage-1 candidate pool". So this ranker is trained on
 Stage-1 POOLS: positives = the user's clicks in the split, negatives = every other
 candidate in the same pool.

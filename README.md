@@ -14,22 +14,22 @@ fairness-aware reranking, served by a Streamlit app on EC2.
 ## Architecture
 
 ```
- 257,671 ads ──► Stage 1 (p95 38 ms) ──────────────► Stage 2 (p95 7.5 ms) ──► Stage 3 (p95 3 ms) ──► 7-10 cards
+ 257,671 ads ──► Stage 1 (p95 33 ms) ──────────────► Stage 2 (p95 11 ms) ───► Stage 3 (p95 4 ms)  ──► 7-10 cards
                  OpenSearch team1_ads                 LightGBM LambdaRank        IPS · MMR · caps
                  BM25 + HNSW vector (weighted RRF)    trained on Stage-1 pools   Thompson exploration slot
                  ∥ Neptune T1_* graph                 cold users / ads handled   explanations + telemetry
                  3-hop CF + cold-start via category   by the same model
-                 → ~135 candidates (Recall@100 0.111)
+                 → ~158 candidates (Recall@100 0.147)
 ```
 
 ## Results (test = day 8, 4,982 users with a click; full tables in `docs/capstone_scorecard.md`)
 
 | | metric | value |
 |---|---|---|
-| Stage 1 | Recall@100 of the candidate pool | **0.111** (random: 0.0004) |
-| Stage 2 | NDCG@10 / HitRate@10 / MRR vs Stage-1 order | **0.0328 / 0.0787 / 0.0332** (+26% / +29% / +25%) |
-| Stage 3 | exploration slot: Coverage@10, Gini@10 | 0.093 → 0.098, 0.427 → 0.410 (−4.6% NDCG) |
-| Serving | end-to-end p95 (sum of stage p95s) | **48.6 ms** (budget 50 ms) |
+| Stage 1 | Recall@100 of the candidate pool | **0.147** (random: 0.0004) |
+| Stage 2 | NDCG@10 / HitRate@10 / MRR vs Stage-1 order | **0.0379 / 0.0872 / 0.0380** (+45% / +43% / +43%) |
+| Stage 3 | exploration slot: Coverage@10, Gini@10 | 0.076 → 0.083, 0.527 → 0.498 (−4.0% NDCG) |
+| Serving | end-to-end p95 (sum of stage p95s) | **48.0 ms** (budget 50 ms) |
 
 ## Quick start
 
@@ -65,4 +65,4 @@ ads never seen in training. Details: `docs/day11_data_report.md`, schema: `SCHEM
 | `docs/PROJECT_STATUS.md` | per-member status |
 | `docs/day11_data_report.md`, `docs/day11_retro.md`, `docs/day12_13_retro.md` | daily deliverables |
 | `reports/` | generated result tables (Stage 1, 2, 3, per-model, EDA) |
-| `notebooks/` | executed walkthroughs |
+| `notebooks/` | executed walkthroughs (01, 02); `03_neptune_workbench.ipynb` to run in AWS Neptune Workbench |

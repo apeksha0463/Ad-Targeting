@@ -46,7 +46,7 @@ def first_rows(df):
     return df.sort_values("event_idx").drop_duplicates("userid", keep="first").set_index("userid")
 
 
-def graph_lists(g, userid, fanout=25):
+def graph_lists(g, userid, fanout=15):
     from . import graph_recs
 
     u = vid("user", userid)

@@ -112,14 +112,14 @@ Two evaluations, both on day 8 (test), tuned on validation only:
 the cold-start model has the best AUC (0.5783), FM the best ranking metrics (NDCG@10 0.5502,
 MAP@10 0.4401). Lists are short (8.3 logged ads per test user on average), so these ranking numbers are high for every model.
 
-**B. Stage-2 task** (rank each user's ~135-ad Stage-1 pool, end to end; `reports/stage2_results.md`):
+**B. Stage-2 task** (rank each user's ~158-ad Stage-1 pool, end to end; `reports/stage2_results.md`):
 
 | model | NDCG@10 | MAP@10 | HitRate@10 | MRR | p95 ms |
 |---|---|---|---|---|---|
 | Stage-1 order (baseline) | 0.0261 | 0.0183 | 0.0609 | 0.0266 | – |
-| best base ranker (ItemKNN) | 0.0217 | 0.0147 | 0.0528 | 0.0215 | 14.9 |
-| FM | 0.0096 | 0.0059 | 0.0275 | 0.0088 | 93.4 |
-| **LightGBM LambdaRank, deployed** | **0.0328** | **0.0224** | **0.0787** | **0.0332** | **7.5** |
+| best base ranker (ItemKNN) | 0.0196 | 0.0136 | 0.0454 | 0.0188 | 18.4 |
+| FM | 0.0093 | 0.0055 | 0.0273 | 0.0081 | 114.2 |
+| **LightGBM LambdaRank, deployed** | **0.0379** | **0.0269** | **0.0872** | **0.0380** | **11.0** |
 
 ### Cold-start breakdown (`coldstart`, logged impressions): see `reports/model_results.md`
 New ads are 18.47% of test rows (AUC 0.5847), new users 11.06% (AUC 0.5102).
