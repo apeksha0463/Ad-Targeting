@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from models import ltr, stage2
+from models.lgb_io import save_booster
 
 SERVING = "ltr_nomodel"
 
@@ -66,7 +67,7 @@ def run(data_dir="data/day11", pool_path="data/stage1/ui_candidates.parquet", ou
     booster, feats = ltr_models[SERVING][0], ltr_models[SERVING][1]
     global_ctr = float(pd.read_parquet(d / "train.parquet", columns=["clk"]).clk.mean())
     cand["model_score"] = ltr.predict(booster, cand, feats, global_ctr)
-    booster.booster_.save_model(str(Path(out_dir) / "ltr_serving.txt"))
+    save_booster(booster, Path(out_dir) / "ltr_serving.txt")   # LF endings on every OS
     cand["is_warm"] = cand.user_in_train & cand.adgroup_id.isin(set(ads.loc[ads.in_train, "adgroup_id"]))
     paths = graph_paths(sorted(cand.loc[cand.in_graph_cold, "userid"].unique()))
     cand["kg_path"] = [paths.get((int(u), int(a)), "") for u, a in zip(cand.userid, cand.adgroup_id)]

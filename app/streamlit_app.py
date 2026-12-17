@@ -95,9 +95,10 @@ def serving_model():
     """Stage-2 LightGBM ranker (ui_data/ltr_serving.txt), loaded once for all sessions.
     Returns None if lightgbm is not installed: the app then uses the exported scores."""
     try:
-        import lightgbm as lgb
-        return lgb.Booster(model_file=str(UI_DATA / "ltr_serving.txt"))
-    except Exception:  # noqa: BLE001
+        from models.lgb_io import load_booster   # normalises CRLF, validates before LightGBM
+        return load_booster(UI_DATA / "ltr_serving.txt")
+    except Exception as e:  # noqa: BLE001
+        print(f"[serving_model] Stage-2 model not loaded, using exported scores: {e}", file=sys.stderr)
         return None
 
 
@@ -122,7 +123,7 @@ def recommend(user, k, policy, alpha_w, alpha_c, personalised, explore, seed):
     """One request through the 3-stage funnel. Returns (slate DataFrame, timings, meta)."""
     # one-off loads (cached after the first call) stay outside the timed serving path
     cat = load_catalog()
-    load_candidates(), load_users(), serving_model(), bandit_prior(), load_propensities()
+    _ = (load_candidates(), load_users(), serving_model(), bandit_prior(), load_propensities())  # no st magic display
     t = {}
     t0 = time.perf_counter()
     if personalised:

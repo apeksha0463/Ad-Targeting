@@ -31,7 +31,8 @@ def served():
              .drop_duplicates("userid").set_index("userid"))
     cand = cand.join(users[["cate_his", "brand_his", "hist_len"]], on="userid")
     cfg = json.loads((UI / "serving_config.json").read_text())
-    booster = lgb.Booster(model_file=str(UI / "ltr_serving.txt"))
+    from models.lgb_io import load_booster
+    booster = load_booster(UI / "ltr_serving.txt")
     return cand, users, cfg, booster, build_features
 
 
