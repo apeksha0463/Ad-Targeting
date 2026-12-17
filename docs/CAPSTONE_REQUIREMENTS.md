@@ -31,7 +31,7 @@ Marks are moderated per student from commit history and Q&A.
 | S3 staging prefix `s3://<bucket>/team1/` | ✅ | |
 | Neptune is VPC-only: load and query from Workbench / in-VPC EC2 | ✅ | documented |
 | Train-only edges, capped fan-out `.local(__.inE().limit(k))` | ✅ | |
-| Live proof: OpenSearch `_count` + BM25+vector hit < 20 ms; Neptune V()/E() + 1 `.path()` | 🟡 | **AWS OpenSearch done** (team1_ads 257,671 docs, median 17.5 ms); Neptune: load from Workbench |
+| Live proof: OpenSearch `_count` + BM25+vector hit < 20 ms; Neptune V()/E() + 1 `.path()` | 🟡 | **AWS OpenSearch done** (team1_ads 257,671 docs, median 17.5 ms); **AWS Neptune loaded** from Workbench (`%load`), Stage-1 graph channels run on 500 users (scorecard §6); V()/E() + `.path()` screenshots from the notebook still to attach |
 | TAU_CLIP = 0.0005 propensities | ✅ | |
 | docs/day11_retro.md (4 prompts) | ✅ | |
 

@@ -112,7 +112,33 @@ The client round trip from the build machine (outside India) was p50 265 ms: net
 Mumbai. On the in-VPC EC2 in ap-south-1 the round trip is close to the server time.
 Neptune is VPC-only: load it from Workbench (`docs/AWS_OpenSearch_Neptune_Setup_Guide.pdf`).
 
-## 6. Data and bias (train split)
+## 6. Live on AWS Neptune (team1 graph, ap-south-1, 2026-12-17)
+
+Run from Neptune Workbench with `notebooks/03_neptune_workbench.ipynb`: the CSVs from
+`retrieval.neptune_export` uploaded to `s3://<bucket>/team1/neptune/`, bulk-loaded with `%load`,
+then the Stage-1 graph channels run for 500 test users with a click (same users and same
+capped traversals on both sides).
+
+| | real Neptune (Workbench) | local Gremlin stand-in |
+|---|---|---|
+| 3-hop CF Recall@50 | 0.0243 | 0.0512 |
+| cold start Recall@20 | 0.0020 | 0.0080 |
+| graph pool recall | 0.0263 | 0.0592 |
+| graph pool size (mean) | 68.1 | 68.1 |
+| CF p50 / p95 ms | 39.8 / 100.8 | 8.6 / 21.0 |
+| cold start p50 / p95 ms | 18.0 / 35.6 | 6.6 / 11.9 |
+| graph total p50 / p95 ms | 59.7 / **136.4** ❌ | 16.0 / 31.0 ✅ |
+
+- **Same pool size, lower recall.** The traversals are capped with `limit()` (30 of the user's ads,
+  15 peers per ad, 5 new ads per category). Which edges `limit()` keeps depends on each engine's
+  storage order: TinkerGraph keeps file order, Neptune its own index order. So the two engines sample
+  different peers and new ads, and on Neptune the sample hits fewer test clicks. Making the sample
+  deterministic (e.g. ordering peers by clicks before the cap) would fix this, at some latency cost.
+- **Latency over budget on Neptune** (Stage-1 budget 40 ms). Each traversal is a network round trip
+  from the Workbench to a small, shared cluster that other teams use at the same time, and the first
+  pass runs on a cold cache. The local figures have no network and no other users.
+
+## 7. Data and bias (train split)
 
 48,101 users · 226,537 ads · 980,757 impressions · CTR 5.21%. Exposure Gini 0.626 (ads),
 0.730 (advertisers); top 1% of ads get 21.8% of impressions; 47.2% of ads shown once
