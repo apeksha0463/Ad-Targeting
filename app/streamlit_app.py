@@ -413,6 +413,10 @@ def _status_line(st_obj, s):
              "Neptune": f"{s.get('vertices', 0):,} vertices, {s.get('cold_ads', 0):,} cold-start ads"}
     if s["ok"]:
         st_obj.success(f"{s['service']} ({s['mode']} mode): connected · {extra[s['service']]}")
+    elif s["service"] == "Neptune":     # expected off-AWS: Neptune only answers inside its VPC
+        st_obj.info("Neptune: not connected from this machine. Neptune only answers inside AWS "
+                    "(Neptune Workbench or EC2 in the same VPC). The Recommendations tab already "
+                    "uses the graph candidates computed in advance for every user.")
     else:
         st_obj.warning(f"{s['service']} ({s['mode']} mode): {s['detail']}")
 
@@ -470,7 +474,8 @@ def live_tab(users, user):
         except Exception as e:  # noqa: BLE001
             st.error(f"Neptune query failed: {e}")
     else:
-        st.info("Connect Neptune to see graph candidates.")
+        st.info("Live graph queries need Neptune (inside AWS). Graph candidates for this user are "
+                "already part of their Recommendations (marked in evaluator mode).")
 
 
 def audit_tab():
