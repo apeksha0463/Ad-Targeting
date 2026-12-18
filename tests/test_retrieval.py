@@ -218,7 +218,8 @@ def test_aws_mode_builds_course_style_connection(monkeypatch):
 
 
 def test_local_mode_defaults(monkeypatch):
-    for k in ("OPENSEARCH_URL", "OPENSEARCH_MODE", "NEPTUNE_MODE", "NEPTUNE_ENDPOINT"):
+    for k in ("OPENSEARCH_URL", "OPENSEARCH_MODE", "NEPTUNE_MODE", "NEPTUNE_ENDPOINT",
+              "OPENSEARCH_HOST", "OPENSEARCH_USER", "OPENSEARCH_PASSWORD"):   # nothing configured
         monkeypatch.delenv(k, raising=False)
     conn = settings.opensearch_client().transport.connection_pool.connections[0]
     assert conn.host == "http://localhost:9200"

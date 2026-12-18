@@ -20,27 +20,85 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+ROOT = Path(__file__).resolve().parents[1]
+ENV_FILE = ROOT / ".env"
+# Also accepted, because Windows easily saves them like this: .env.txt, env, env.txt, app/.env
+ENV_CANDIDATES = [ENV_FILE, ROOT / ".env.txt", ROOT / "env", ROOT / "env.txt", ROOT / "app" / ".env"]
+LOADED_ENV_FILES: list = []
 CONNECTION_KEYS = ("OPENSEARCH_MODE", "OPENSEARCH_URL", "OPENSEARCH_HOST", "OPENSEARCH_USER",
                    "OPENSEARCH_PASSWORD", "OPENSEARCH_AWS_SIGV4", "OPENSEARCH_LOCAL_HOST",
                    "OPENSEARCH_LOCAL_PORT", "NEPTUNE_MODE", "NEPTUNE_ENDPOINT", "NEPTUNE_PORT",
                    "NEPTUNE_LOCAL_HOST", "NEPTUNE_IAM_AUTH", "AWS_REGION")
 
 
+def _read_text(path):
+    """Text of a settings file in any encoding Windows tools produce (UTF-8, UTF-8 with BOM,
+    UTF-16 from Notepad 'Unicode' or PowerShell '>')."""
+    raw = Path(path).read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def parse_env(text):
+    """KEY=VALUE lines -> dict (comments, blank lines, 'export ' and quotes tolerated)."""
+    out = {}
+    for line in text.splitlines():
+        line = line.strip().lstrip("\ufeff")
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:]
+        k, v = line.split("=", 1)
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        elif " #" in v:
+            v = v.split(" #", 1)[0].strip()
+        out[k.strip()] = v
+    return out
+
+
+def load_env_files(override=False):
+    """Load the first settings file found (see ENV_CANDIDATES) into os.environ."""
+    LOADED_ENV_FILES.clear()
+    for path in ENV_CANDIDATES:
+        if path.is_file():
+            try:
+                values = parse_env(_read_text(path))
+            except OSError:
+                continue
+            for k, v in values.items():
+                if override or not os.environ.get(k):
+                    os.environ[k] = v
+            LOADED_ENV_FILES.append(str(path))
+            break
+    return list(LOADED_ENV_FILES)
+
+
 def reload_env():
-    """Re-read .env (values in .env win), e.g. after you edit it while the app runs."""
-    try:  # optional: pip install python-dotenv
-        from dotenv import load_dotenv
-        load_dotenv(ENV_FILE, override=True)
-    except ImportError:  # pragma: no cover
-        pass
+    """Re-read the settings file (its values win), e.g. after you edit it while the app runs."""
+    return load_env_files(override=True)
 
 
-try:  # load .env once at import, without overriding real environment variables
-    from dotenv import load_dotenv
-    load_dotenv(ENV_FILE)
-except ImportError:  # pragma: no cover
-    pass
+def save_env(values, path=None):
+    """Write / update KEY=VALUE pairs in .env (UTF-8, no BOM) and apply them now.
+    .env is git-ignored, so the password never reaches GitHub."""
+    path = Path(path or ENV_FILE)
+    current = parse_env(_read_text(path)) if path.is_file() else {}
+    current.update({k: str(v) for k, v in values.items()})
+    lines = ["# Ad Targeting Capstone Project connection settings (git-ignored)"]
+    lines += [f"{k}={v}" for k, v in current.items()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for k, v in values.items():
+        os.environ[k] = str(v)
+    return str(path)
+
+
+load_env_files()      # once at import, without overriding real environment variables
 
 # Placeholders used until you fill in .env. Anything starting with REPLACE_WITH_
 # or containing "xxxx" is treated as "not filled in" and gives a clear error.
@@ -92,10 +150,21 @@ def region():
 
 
 # ---------------------------------------------------------------- OpenSearch
+def aws_opensearch_configured():
+    """True when real (non-placeholder) AWS OpenSearch host + login are present."""
+    return all(not is_placeholder(env(k)) for k in ("OPENSEARCH_HOST", "OPENSEARCH_USER",
+                                                     "OPENSEARCH_PASSWORD"))
+
+
 def opensearch_mode():
+    """aws | local | url. If real AWS details are present, AWS is used even when the mode line
+    is missing or still says local (a copied template), unless OPENSEARCH_FORCE_LOCAL=true."""
     if env("OPENSEARCH_URL"):            # explicit URL (older .env files) wins
         return "url"
-    return env("OPENSEARCH_MODE", "local").lower()
+    mode = env("OPENSEARCH_MODE", "local").strip().lower()
+    if mode != "aws" and aws_opensearch_configured() and not env_bool("OPENSEARCH_FORCE_LOCAL"):
+        return "aws"
+    return mode
 
 
 def opensearch_client(timeout=60):

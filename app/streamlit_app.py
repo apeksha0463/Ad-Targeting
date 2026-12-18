@@ -421,6 +421,40 @@ def _status_line(st_obj, s):
         st_obj.warning(f"{s['service']} ({s['mode']} mode): {s['detail']}")
 
 
+def connection_form(settings, open_):
+    """Type the OpenSearch details here instead of editing .env by hand: applied at once and
+    saved to a correct .env (UTF-8, git-ignored) so the next start remembers them."""
+    with st.expander("Connection settings (OpenSearch)", expanded=open_):
+        loaded = settings.LOADED_ENV_FILES
+        st.caption(f"Settings file in use: {loaded[0] if loaded else 'none found'} · "
+                   f"OpenSearch mode now: {settings.opensearch_mode()}")
+        with st.form("os_connect"):
+            host = st.text_input("OpenSearch endpoint (no https://)",
+                                 "" if settings.is_placeholder(settings.env("OPENSEARCH_HOST"))
+                                 else settings.env("OPENSEARCH_HOST"))
+            user_ = st.text_input("User", "" if settings.is_placeholder(settings.env("OPENSEARCH_USER"))
+                                  else settings.env("OPENSEARCH_USER"))
+            pwd = st.text_input("Password", type="password",
+                                help="Kept only in your local .env (git-ignored), never on GitHub.")
+            idx = st.text_input("Index", settings.opensearch_index())
+            save = st.checkbox("Remember (save to .env)", value=True)
+            if st.form_submit_button("Connect"):
+                host = host.strip().replace("https://", "").rstrip("/")
+                if not (host and user_.strip() and pwd):
+                    st.warning("Fill in endpoint, user and password.")
+                    return
+                vals = {"OPENSEARCH_MODE": "aws", "OPENSEARCH_HOST": host,
+                        "OPENSEARCH_USER": user_.strip(), "OPENSEARCH_PASSWORD": pwd,
+                        "OPENSEARCH_INDEX": idx.strip() or "team1_ads", "OPENSEARCH_URL": ""}
+                if save:
+                    settings.save_env(vals)
+                else:
+                    os.environ.update(vals)
+                st.session_state["_pending_index"] = vals["OPENSEARCH_INDEX"]
+                service_status.clear()
+                st.rerun()
+
+
 def live_tab(users, user):
     try:
         from retrieval import live, settings
@@ -429,6 +463,8 @@ def live_tab(users, user):
         return
     st.markdown("Stage 1 candidate generation. Connection settings come from `.env` "
                 "(`OPENSEARCH_MODE` / `NEPTUNE_MODE` = `local` or `aws`; see `.env.example`).")
+    if "_pending_index" in st.session_state:          # set by the connection form, before the widget
+        st.session_state["os_index"] = st.session_state.pop("_pending_index")
     index = st.text_input("OpenSearch index", settings.opensearch_index(), key="os_index")
     if st.button("Recheck connections (re-reads .env)", key="recheck"):
         settings.reload_env()
@@ -436,6 +472,7 @@ def live_tab(users, user):
     os_s, nep_s = service_status(index, settings.fingerprint())
     _status_line(st, os_s)
     _status_line(st, nep_s)
+    connection_form(settings, open_=not os_s["ok"])
 
     last = users.loc[user]
     st.subheader(f"OpenSearch candidates for user {user}")
