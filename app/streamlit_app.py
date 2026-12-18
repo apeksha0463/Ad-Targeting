@@ -50,29 +50,126 @@ PRESETS = {
 
 
 # ------------------------------------------------------------------ cached data
-@st.cache_data(ttl=3600, max_entries=4, show_spinner="Loading ad catalog...")
+CATALOG_COLS = ["adgroup_id", "ad_text", "cate_id", "brand", "customer", "price", "price_tier",
+                "train_impressions", "train_clicks", "in_train"]
+
+
+@st.cache_resource(show_spinner="Loading ad catalog...")
 def load_catalog(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
-    """Every candidate ad of the sample users, with train exposure and propensity."""
-    c = pd.read_parquet(Path(data_dir) / "ui_candidates.parquet")
-    cat = c.drop_duplicates("adgroup_id")[["adgroup_id", "ad_text", "cate_id", "brand", "customer",
-                                          "price", "price_tier", "train_impressions",
-                                          "train_clicks", "in_train"]].copy()
+    """The FULL ad catalog (ui_data/ad_catalog.parquet: every train ad + every new ad), with
+    train exposure and propensity. Read-only, loaded once per server (cache_resource: no copy
+    per request). Falls back to the 150-user sample's candidate ads for older exports."""
+    path = Path(data_dir) / "ad_catalog.parquet"
+    if path.exists():
+        cat = pd.read_parquet(path)
+    else:
+        cat = pd.read_parquet(Path(data_dir) / "ui_candidates.parquet").drop_duplicates("adgroup_id")
+    cat = cat[CATALOG_COLS].copy()
+    cat["ad_text"] = cat.ad_text.astype("string[pyarrow]")     # 257k texts: Arrow, not Python str
+    cat["in_train"] = cat.in_train.astype(bool)
+    cat["price_tier"] = cat.price_tier.astype(str)
     props, default = load_propensities()
     cat["propensity"] = cat.adgroup_id.map(props).fillna(default)
-    return cat.reset_index(drop=True)
+    return cat.sort_values("adgroup_id").reset_index(drop=True)
 
 
-@st.cache_data(ttl=3600, max_entries=4)
-def load_candidates(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
-    return pd.read_parquet(Path(data_dir) / "ui_candidates.parquet")
+@st.cache_resource
+def catalog_lookup():
+    """(sorted adgroup_ids, metadata rows): binary-search lookup of a request's ~160 candidates
+    in the 257k-ad catalog takes ~3 ms; a pandas join on that index takes ~22 ms."""
+    cat = load_catalog()
+    return cat.adgroup_id.to_numpy(), cat.drop(columns="adgroup_id")
 
 
-@st.cache_data(ttl=3600, max_entries=4)
+def attach_catalog(pool: pd.DataFrame) -> pd.DataFrame:
+    """Add catalog metadata to each candidate; candidates missing from the catalog are dropped."""
+    ids, meta = catalog_lookup()
+    aid = pool.adgroup_id.to_numpy()
+    pos = np.minimum(np.searchsorted(ids, aid), len(ids) - 1)
+    ok = ids[pos] == aid
+    return pd.concat([pool[ok].reset_index(drop=True), meta.take(pos[ok]).reset_index(drop=True)], axis=1)
+
+
+@st.cache_resource
+def popular_ads(n: int = 100) -> pd.DataFrame:
+    """Non-personalised list: top-n ads of the whole catalog by smoothed train CTR."""
+    cat, g_ctr = load_catalog(), exposure_totals()[0]
+    pop = (cat.train_clicks + 20 * g_ctr) / (cat.train_impressions + 20)
+    return cat.assign(pop=pop).nlargest(n, "pop").reset_index(drop=True)
+
+
+POOL_COLS = ["userid", "adgroup_id", "pool_rank", "rrf_score", "model_score", "is_warm", "in_rrf",
+             "in_graph_cf", "in_graph_cold", "bm25_rank", "knn_rank", "label"]
+
+
+@st.cache_resource(show_spinner="Indexing every user's Stage-1 candidates...")
+def load_candidates(data_dir: str = str(UI_DATA)):
+    """Stage-1 pools (with precomputed Stage-2 scores) for EVERY user of the dataset.
+
+    ui_data/serve_candidates.parquet (8.4M rows) is sorted by userid and stored in row groups
+    of ~130 users, so it is NOT loaded into memory: each request reads the one row group that
+    holds its user (a few ms). Only the per-group userid ranges, the list of users with a pool
+    and the graph paths stay in memory. Older exports fall back to the sample file."""
+    import threading
+    import pyarrow.parquet as pq
+
+    d = Path(data_dir)
+    name = "serve_candidates.parquet" if (d / "serve_candidates.parquet").exists() else "ui_candidates.parquet"
+    pf = pq.ParquetFile(d / name)
+    col = pf.schema_arrow.get_field_index("userid")
+    stats = [pf.metadata.row_group(i).column(col).statistics for i in range(pf.num_row_groups)]
+    lo = np.array([s.min for s in stats]); hi = np.array([s.max for s in stats])
+    users_with_pool = np.unique(pf.read(columns=["userid"]).column("userid").to_numpy())
+    if (d / "serve_kg_paths.parquet").exists():
+        kg = pd.read_parquet(d / "serve_kg_paths.parquet")
+    else:
+        kg = pd.read_parquet(d / "ui_candidates.parquet", columns=["userid", "adgroup_id", "kg_path"])
+        kg = kg[kg.kg_path.fillna("") != ""]
+    kg = kg.sort_values("userid", kind="stable").reset_index(drop=True)
+    kg["kg_path"] = kg.kg_path.astype("string[pyarrow]")
+    return {"file": pf, "lock": threading.Lock(), "lo": lo, "hi": hi, "users": users_with_pool,
+            "kg": kg, "kg_ranges": _row_ranges(kg.userid.to_numpy())}
+
+
+def _row_ranges(uid: np.ndarray) -> dict:
+    """userid -> (start, end) row range in an array sorted by userid."""
+    if not len(uid):
+        return {}
+    starts = np.flatnonzero(np.r_[True, uid[1:] != uid[:-1]])
+    ends = np.r_[starts[1:], len(uid)]
+    return {int(uid[s]): (int(s), int(e)) for s, e in zip(starts, ends)}
+
+
+def user_pool(user) -> pd.DataFrame:
+    """One user's Stage-1 pool, read from its row group only, with Stage-1 score and graph paths."""
+    c = load_candidates()
+    groups = np.flatnonzero((c["lo"] <= user) & (c["hi"] >= user))
+    with c["lock"]:
+        parts = [c["file"].read_row_group(int(i), columns=POOL_COLS).to_pandas() for i in groups]
+    pool = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=POOL_COLS)
+    pool = pool[pool.userid == user].sort_values("pool_rank").reset_index(drop=True)
+    pool["stage1_score"] = 1.0 / (60 + pool.pool_rank.astype(float))
+    ks, ke = c["kg_ranges"].get(int(user), (0, 0))
+    paths = dict(zip(c["kg"].adgroup_id.iloc[ks:ke].astype(int), c["kg"].kg_path.iloc[ks:ke]))
+    pool["kg_path"] = [paths.get(int(a), "") for a in pool.adgroup_id]
+    return pool
+
+
+@st.cache_resource(show_spinner="Loading users...")
 def load_users(data_dir: str = str(UI_DATA)) -> pd.DataFrame:
-    rows = pd.read_parquet(Path(data_dir) / "ui_test_subset.parquet",
-                           columns=["userid", "event_idx", "age_level", "final_gender_code",
-                                    "hist_len", "cate_his", "brand_his", "user_in_train"])
-    return rows.sort_values("event_idx").drop_duplicates("userid").set_index("userid")
+    """Every user's latest history (ui_data/serve_users.parquet); sample file as fallback."""
+    d = Path(data_dir)
+    cols = ["userid", "event_idx", "age_level", "final_gender_code", "hist_len", "cate_his",
+            "brand_his", "user_in_train"]
+    if (d / "serve_users.parquet").exists():
+        rows = pd.read_parquet(d / "serve_users.parquet", columns=cols)
+    else:
+        rows = (pd.read_parquet(d / "ui_test_subset.parquet", columns=cols)
+                .sort_values("event_idx").drop_duplicates("userid"))
+    users = rows.set_index("userid").sort_index()
+    users = users[users.index.isin(load_candidates()["users"])]   # only users with a pool
+    users["user_in_train"] = users.user_in_train.astype(bool)
+    return users
 
 
 @st.cache_data(ttl=3600)
@@ -122,26 +219,21 @@ def _minmax(x: pd.Series) -> pd.Series:
 def recommend(user, k, policy, alpha_w, alpha_c, personalised, explore, seed):
     """One request through the 3-stage funnel. Returns (slate DataFrame, timings, meta)."""
     # one-off loads (cached after the first call) stay outside the timed serving path
-    cat = load_catalog()
-    _ = (load_candidates(), load_users(), serving_model(), bandit_prior(), load_propensities())  # no st magic display
+    _ = (catalog_lookup(), popular_ads(), load_candidates(), load_users(), serving_model(),
+         bandit_prior(), load_propensities())  # warm caches outside the timer; `_ =` stops st magic
     t = {}
     t0 = time.perf_counter()
     if personalised:
-        pool = load_candidates().query("userid == @user").drop(
-            columns=["ad_text", "cate_id", "brand", "customer", "price", "price_tier",
-                     "train_impressions", "train_clicks", "in_train"])
-        pool = pool.merge(cat, on="adgroup_id", how="left")
+        pool = attach_catalog(user_pool(user))
         urow = load_users().loc[user]
         pool["cate_his"] = [urow.cate_his] * len(pool)
         pool["brand_his"] = [urow.brand_his] * len(pool)
         pool["hist_len"] = urow.hist_len
+        pool["user_in_train"] = bool(urow.user_in_train)
     else:                               # non-personalised mode: popular ads, no profile used
-        g_ctr = exposure_totals()[0]
-        pool = cat.assign(pop=(cat.train_clicks + 20 * g_ctr) / (cat.train_impressions + 20))
-        pool = pool.nlargest(100, "pop").assign(userid=user, stage1_score=lambda d: d["pop"],
-                                                 model_score=lambda d: d["pop"], is_warm=True,
-                                                 label=0, kg_path="", in_graph_cf=False,
-                                                 in_graph_cold=False)
+        pool = popular_ads().assign(userid=user, stage1_score=lambda d: d["pop"],
+                                    model_score=lambda d: d["pop"], is_warm=True,
+                                    label=0, kg_path="", in_graph_cf=False, in_graph_cold=False)
     t["stage1_ms"] = (time.perf_counter() - t0) * 1000
 
     t1 = time.perf_counter()
@@ -190,8 +282,24 @@ def sidebar(users):
     with st.sidebar:
         persona = st.radio("Persona", ["Existing user", "New user (cold start)"], key="persona",
                            help="New users have browsing history but no ad impressions in training.")
-        pool = users[users.user_in_train] if persona == "Existing user" else users[~users.user_in_train]
-        user = st.selectbox("User", pool.index.tolist(), key=f"user_{persona}")
+        ids = (users.index[users.user_in_train] if persona == "Existing user"
+               else users.index[~users.user_in_train]).to_numpy()
+        key = f"user_{persona}"
+        st.session_state.setdefault(key, str(int(ids[0])))
+
+        def _random_user(key=key, ids=ids):
+            st.session_state[key] = str(int(np.random.default_rng().choice(ids)))
+
+        typed = st.text_input(f"User ID ({len(ids):,} {persona.split(' ')[0].lower()} users)",
+                              key=key, help="Any user id from the dataset, or pick one at random.")
+        st.button("Random user", key=f"rand_{persona}", on_click=_random_user)
+        try:
+            user = int(typed.strip())
+        except ValueError:
+            user = -1
+        if user not in set(ids.tolist()):
+            st.warning(f"No {persona.lower()} with id '{typed}'. Showing user {int(ids[0])}.")
+            user = int(ids[0])
         k = st.slider("Ads to show", 5, 10, 7, key="k")
         personalised = st.toggle("Personalised ranking", value=True, key="personalised",
                                  help="Off = popular ads only, no profile used (DSA Art. 38 / GDPR Art. 21).")
@@ -410,14 +518,15 @@ def logs_tab():
 def main():
     st.set_page_config(page_title="Ad Targeting Capstone Project", layout="wide")
     st.title("Ad Targeting Capstone Project")
-    st.caption(f"150 real test users from TaobaoAd_x1 · model {serving_config()['model_version']} "
-               f"· reranking contract v{CONTRACT_VERSION}")
     users = load_users()
     catalog = load_catalog()
-    c1, c2, c3 = st.columns(3)
+    st.caption(f"Capstone data (TaobaoAd_x1, 1.24M impressions) · every user and every ad · "
+               f"model {serving_config()['model_version']} · reranking contract v{CONTRACT_VERSION}")
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Ads in catalog", f"{len(catalog):,}")
-    c2.metric("Cold ads (not in train)", f"{int((~catalog.in_train.astype(bool)).sum()):,}")
-    c3.metric("Test users", f"{len(users):,}")
+    c2.metric("New ads (not in train)", f"{int((~catalog.in_train.astype(bool)).sum()):,}")
+    c3.metric("Users", f"{len(users):,}")
+    c4.metric("New users (not in train)", f"{int((~users.user_in_train).sum()):,}")
 
     user, k, policy, a_w, a_c, personalised, explore, evaluator = sidebar(users)
     tabs = st.tabs(["Recommendations", "Live retrieval", "Results", "Bias audit", "Trade-offs", "Logs"])

@@ -20,9 +20,11 @@ pip install -r requirements.txt -r requirements_models.txt
 - Windows: double-click `run_app.bat` · macOS/Linux: `./run_app.sh`
 - or `pip install -r app/requirements.txt` then `streamlit run app/streamlit_app.py`
 
-It opens at http://localhost:8501 with 150 real test users (`ui_data/`, ~3 MB). Stage 2
-(LightGBM) and Stage 3 run live on every click; Stage-1 pools are precomputed. The
-"Live retrieval" tab queries OpenSearch / Neptune if they are reachable.
+It opens at http://localhost:8501 with **every user (53,365 with a history) and every ad (257,671)** of the
+capstone data (`ui_data/`). Type any user id or press "Random user". Stage 2 (LightGBM) and
+Stage 3 run live on every click; Stage-1 pools are precomputed for every user by
+`python -m models.serve_export --all-users`. The "Live retrieval" tab queries OpenSearch /
+Neptune if they are reachable.
 
 ## 4. Connect OpenSearch and Neptune
 

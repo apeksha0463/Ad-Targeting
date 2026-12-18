@@ -123,9 +123,13 @@ Reports: `reports/stage1_<split>.json`, `reports/stage2_results.{json,md}`,
 
 | file | content |
 |---|---|
-| `ui_test_subset.parquet` | 150 test users' day-8 rows (30 columns of section 2) |
+| `ad_catalog.parquet` | **every ad** (257,671): id, text, category, brand, advertiser, price, price tier, train impressions / clicks, in_train |
+| `serve_users.parquet` | **every user** (53,422): latest event, age, gender, history (`cate_his`, `brand_his`, `hist_len`), `user_in_train` |
+| `serve_candidates.parquet` | every user's Stage-1 pool, sorted by userid: ranks, RRF score, channel flags, `model_score`, `is_warm`, `label` (clicked on day 8) |
+| `serve_kg_paths.parquet` | Gremlin `.path()` for each graph cold-start candidate (explanations) |
+| `ui_test_subset.parquet` | 150-user sample: day-8 rows (tests and the trade-off study only) |
 | `ad_exposure.parquet/.csv` | per ad: train_impressions, train_clicks (train only) |
-| `ui_candidates.parquet` | each user's Stage-1 pool: Stage-1 features, `model_score`, `is_warm`, `user_in_train`, `kg_path` (Gremlin `.path()`), ad metadata |
+| `ui_candidates.parquet` | 150-user sample pools with ad metadata (tests and the trade-off study only) |
 | `ltr_serving.txt` | LightGBM Stage-2 serving model (features only, no base rankers) |
 | `serving_config.json` | model_version, serving model, global CTR, α defaults, offline latency |
 
